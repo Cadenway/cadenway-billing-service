@@ -4,6 +4,7 @@ import type { StripeCheckoutSession } from '../../../../models/checkout/stripe-c
 import type { StripeCheckoutAttemptReader } from '../../../../ports/outbound/persistence/checkout/stripe-checkout-attempt-reader.port.js';
 import type { StripeCheckoutSessionReader } from '../../../../ports/outbound/providers/checkout/stripe-checkout-session-reader.port.js';
 import type { StripeSubscriptionProvider } from '../../../../ports/outbound/providers/subscriptions/stripe-subscription-provider.port.js';
+import type { SubscriptionMutationProvider } from '../../../../ports/outbound/providers/subscriptions/subscription-mutation-provider.port.js';
 import type { StripeCheckoutSettlement } from '../../../../ports/outbound/transactions/checkout/stripe-checkout-settlement.port.js';
 import type { ReconcileStripeCheckoutInput } from './reconcile-stripe-checkout.input.js';
 import type { ReconcileStripeCheckoutOutput } from './reconcile-stripe-checkout.output.js';
@@ -18,6 +19,7 @@ export class ReconcileStripeCheckout {
     private readonly subscriptions: StripeSubscriptionProvider,
     private readonly settlement: StripeCheckoutSettlement,
     private readonly settings: StripeSubscriptionReconciliation['settings'],
+    private readonly observe?: SubscriptionMutationProvider['observe'],
   ) {}
   // #endregion
 
@@ -104,12 +106,18 @@ export class ReconcileStripeCheckout {
     )
       return { status: 'retry' };
 
+    const observed =
+      this.observe === undefined
+        ? undefined
+        : await this.observe(session.subscriptionId).catch(() => null);
+    if (observed === null) return { status: 'retry' };
     return {
       status: await this.settlement.settle({
         organizationId,
         eventId,
         session,
         decision,
+        ...(observed === undefined ? {} : { observed }),
       }),
     };
   }

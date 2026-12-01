@@ -41,6 +41,9 @@ import { z } from 'zod';
  *   `BILLING_STRIPE_TEAM_PRICE_IDS` gate and configure canonical provider settlement.
  * - `BILLING_STRIPE_FREE_RETURN_ENABLED` allows verified cancellation to restore Free limits.
  * - `BILLING_STRIPE_WEBHOOK_INBOX_ENABLED` admits eligible deliveries before settlement.
+ * - `BILLING_SEAT_DECREASE_ENABLED` allows scheduled seat decreases and Team seat limits equal to
+ *   the billed quantity, below the Free seats; enable it once Organization applies a lower Team
+ *   seat limit under its seat admission lock.
  * - `BILLING_STRIPE_INVOICE_CURSOR_KEY` enables linked invoice reads and seals their cursors.
  * - `BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID` and `BILLING_STRIPE_TEAM_YEARLY_PRICE_ID` name the allowed
  *   Team prices the plan catalog and Checkout offer per interval.
@@ -60,6 +63,7 @@ export type AppConfig = BaseConfig &
     readonly BILLING_STRIPE_SETTLEMENT_ENABLED: boolean;
     readonly BILLING_STRIPE_FREE_RETURN_ENABLED: boolean;
     readonly BILLING_STRIPE_WEBHOOK_INBOX_ENABLED: boolean;
+    readonly BILLING_SEAT_DECREASE_ENABLED: boolean;
     readonly BILLING_STRIPE_API_KEY?: string | undefined;
     readonly BILLING_STRIPE_TEAM_PRICE_IDS?: readonly string[] | undefined;
     readonly BILLING_STRIPE_INVOICE_CURSOR_KEY?: string | undefined;
@@ -188,6 +192,10 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),
+    BILLING_SEAT_DECREASE_ENABLED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
     BILLING_STRIPE_API_KEY: z
       .string()
       .regex(/^(?:sk|rk)_(?:test|live)_[A-Za-z0-9_]{1,255}$/u)
@@ -220,6 +228,13 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
         code: 'custom',
         path: ['BILLING_STRIPE_FREE_RETURN_ENABLED'],
         message: 'Stripe settlement is required to restore the Free allowance after cancellation.',
+      });
+    }
+    if (config.BILLING_SEAT_DECREASE_ENABLED && !config.BILLING_STRIPE_SETTLEMENT_ENABLED) {
+      context.addIssue({
+        code: 'custom',
+        path: ['BILLING_SEAT_DECREASE_ENABLED'],
+        message: 'Stripe settlement is required to schedule seat decreases.',
       });
     }
     if (config.BILLING_STRIPE_WEBHOOK_INBOX_ENABLED && !config.BILLING_STRIPE_SETTLEMENT_ENABLED) {

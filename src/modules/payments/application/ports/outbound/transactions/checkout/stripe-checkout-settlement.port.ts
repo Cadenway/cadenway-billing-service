@@ -1,3 +1,4 @@
+import type { ObservedSubscription } from '../../../../../domain/value-objects/subscriptions/observed-subscription.value-object.js';
 import type { StripeSubscriptionDecision } from '../../../../../domain/value-objects/subscriptions/stripe-subscription-decision.value-object.js';
 import type { StripeCheckoutSession } from '../../../../models/checkout/stripe-checkout-session.model.js';
 
@@ -22,6 +23,8 @@ export interface StripeCheckoutSettlement {
       StripeSubscriptionDecision,
       { readonly kind: 'apply'; readonly plan: 'team' }
     > | null;
+    /** Subscription read with its price and period; the settlement then starts the record. */
+    readonly observed?: ObservedSubscription;
   }) => Promise<'applied' | 'unchanged' | 'expired' | 'duplicate' | 'retry'>;
   // #endregion
 }

@@ -13,6 +13,11 @@ export interface StripeSubscriptionReconciliation {
     readonly teamPriceIds: readonly string[];
     readonly freePlanLimits: { readonly seats: number; readonly storageBytes: number };
     readonly freeReturnEnabled?: boolean;
+    /**
+     * Smallest Team seat limit: the Free seats until seat decreases are enabled, then one, so
+     * the Team limit equals the billed quantity (`BillingSeatAllocation.limit`).
+     */
+    readonly teamSeatFloor?: number;
   };
 
   /** A normalized subscription retrieved with Billing's Stripe credentials during reconciliation. */

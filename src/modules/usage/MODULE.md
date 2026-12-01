@@ -34,6 +34,13 @@ delivery latch is clear and its creation time and last sequence match the certif
 Payments entitlement snapshot. Otherwise it returns `503 billing.unavailable`.
 All responses use `Cache-Control: private, no-store`.
 
+`GET /internal/v1/billing/subscription/details` (`getBillingSubscriptionDetailsInternal`) adds the
+seats in use from the same verified projection to the Payments details and returns the record
+version as `ETag`. `PUT /internal/v1/billing/subscription/scheduled-plan-change`
+(`scheduleBillingPlanChangeInternal`) supplies the measured attachment bytes to the Payments
+return to Free, which reads the active seats from Organization and refuses usage above the Free
+limits. Both answer `503 billing.unavailable` without a verified usage baseline.
+
 ## Events emitted
 
 `evt.quota.threshold-reached.v1` records the metric, confirmed used amount, limit and quota

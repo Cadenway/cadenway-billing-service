@@ -70,7 +70,10 @@ export function resolveStripeSubscription({
     kind: 'apply',
     plan: 'team',
     limits: {
-      seats: effectiveTeamSeatLimit(item.quantity, settings.freePlanLimits.seats),
+      seats: effectiveTeamSeatLimit(
+        item.quantity,
+        settings.teamSeatFloor ?? settings.freePlanLimits.seats,
+      ),
       storageBytes: teamStorageByteLimit,
     },
     scheduledCancellation: subscription.scheduledCancellation,

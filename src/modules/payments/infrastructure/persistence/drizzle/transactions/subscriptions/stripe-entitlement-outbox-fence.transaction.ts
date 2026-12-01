@@ -10,6 +10,7 @@ export class StripeEntitlementOutboxFence implements StripeEntitlementFence {
     private readonly baseline: Pick<BillingEntitlement, 'seatLimit' | 'storageByteLimit'>,
     private readonly outbox: Pick<StripeEntitlementOutbox, 'append'>,
     private readonly freeReturnEnabled: boolean = false,
+    private readonly teamDecreaseEnabled: boolean = false,
   ) {}
   // #endregion
 
@@ -34,7 +35,12 @@ export class StripeEntitlementOutboxFence implements StripeEntitlementFence {
       ) {
         return false;
       }
-    } else if (seats < currentSeats || storageBytes < currentStorage) {
+    } else if (
+      storageBytes < currentStorage ||
+      (seats < currentSeats && !(this.teamDecreaseEnabled && previous?.plan === 'team'))
+    ) {
+      // A lower Team seat limit is published only once Organization applies it under its seat
+      // admission lock (`subscription.changed.v1`: enable seat decreases after that).
       return false;
     }
 

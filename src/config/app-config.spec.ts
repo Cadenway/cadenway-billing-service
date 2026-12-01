@@ -35,6 +35,7 @@ describe('appConfigSchema', () => {
       BILLING_STRIPE_SETTLEMENT_ENABLED: false,
       BILLING_STRIPE_FREE_RETURN_ENABLED: false,
       BILLING_STRIPE_WEBHOOK_INBOX_ENABLED: false,
+      BILLING_SEAT_DECREASE_ENABLED: false,
       INTERNAL_TOKEN_AUDIENCE: 'billing-service',
       INTERNAL_TOKEN_TRUSTED_ISSUERS: {
         'api-gateway': [

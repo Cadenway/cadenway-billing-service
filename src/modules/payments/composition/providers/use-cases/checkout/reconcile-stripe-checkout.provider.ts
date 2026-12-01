@@ -12,7 +12,9 @@ import { GetFreePlan } from '../../../../../plans/public/limits/get-free-plan.js
 import { ReconcileStripeCheckout } from '../../../../application/use-cases/commands/checkout/reconcile-stripe-checkout/reconcile-stripe-checkout.use-case.js';
 import { createStripeCheckoutSessionReader } from '../../../../infrastructure/adapters/stripe/stripe-checkout-provider.adapter.js';
 import { createStripeSubscriptionProvider } from '../../../../infrastructure/adapters/stripe/stripe-subscription-provider.adapter.js';
+import { createStripeSubscriptionMutationProvider } from '../../../../infrastructure/adapters/stripe/stripe-subscription-mutation.adapter.js';
 import { StripeEntitlementOutbox } from '../../../../infrastructure/messaging/outbox/subscriptions/stripe-entitlement-outbox.adapter.js';
+import { SubscriptionRecordOutbox } from '../../../../infrastructure/messaging/outbox/subscriptions/subscription-record-outbox.adapter.js';
 import { DrizzleStripeCheckoutAttemptReader } from '../../../../infrastructure/persistence/drizzle/repositories/checkout/drizzle-stripe-checkout-attempt-reader.repository.js';
 import { DrizzleStripeCheckoutSettlement } from '../../../../infrastructure/persistence/drizzle/transactions/checkout/drizzle-stripe-checkout-settlement.transaction.js';
 import { StripeEntitlementOutboxFence } from '../../../../infrastructure/persistence/drizzle/transactions/subscriptions/stripe-entitlement-outbox-fence.transaction.js';
@@ -45,6 +47,10 @@ export const reconcileStripeCheckoutProvider: FactoryProvider<ReconcileStripeChe
       liveMode,
       seats,
       storageBytes,
+      {
+        legacy: { plan: 'free', seatLimit: seats, storageByteLimit: storageBytes, version: 0 },
+        outbox: new SubscriptionRecordOutbox(writer),
+      },
     );
     return new ReconcileStripeCheckout(
       new DrizzleStripeCheckoutAttemptReader(system),
@@ -63,6 +69,7 @@ export const reconcileStripeCheckoutProvider: FactoryProvider<ReconcileStripeChe
           ),
       },
       { liveMode, teamPriceIds: prices, freePlanLimits: { seats, storageBytes } },
+      createStripeSubscriptionMutationProvider(key, liveMode).observe,
     );
   },
 };
