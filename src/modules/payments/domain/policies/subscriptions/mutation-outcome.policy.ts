@@ -100,11 +100,17 @@ export function resolveMutationOutcome(
 
   if (status !== record.status) changes.push('status-changed');
   if (record.price !== null && record.price.priceId !== item.priceId) changes.push('price-changed');
-  if (
+  const renewed =
     record.billingPeriod !== null &&
-    record.billingPeriod.start.getTime() !== item.periodStart.getTime()
+    record.billingPeriod.start.getTime() !== item.periodStart.getTime();
+  if (renewed) changes.push('renewed');
+  // The floor belongs to the renewal it was recorded for: an owner's seat or plan write, or a
+  // later period, supersedes it, so it can never undo a later increase.
+  if (
+    renewed ||
+    (mutation.kind !== 'set-period-seats' && mutation.kind !== 'adjust-seat-decrease')
   ) {
-    changes.push('renewed');
+    renewalSeatFloor = null;
   }
   const version = record.version + 1;
   if (!Number.isSafeInteger(version))

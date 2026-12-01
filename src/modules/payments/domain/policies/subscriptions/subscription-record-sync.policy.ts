@@ -41,6 +41,7 @@ export function syncSubscriptionRecord(
       scheduleId: null,
       scheduledSeatChange: null,
       scheduledPlanChange: null,
+      renewalSeatFloor: null,
     };
     changes.push('plan-changed');
   } else {
@@ -51,7 +52,12 @@ export function syncSubscriptionRecord(
       previous.billingPeriod !== null &&
       previous.billingPeriod.start.getTime() !== item.periodStart.getTime();
     let scheduledSeatChange = previous.scheduledSeatChange;
-    let renewalSeatFloor = previous.renewalSeatFloor ?? null;
+    // A floor belongs to the renewal it was recorded for: a later period or a seat increase
+    // supersedes it.
+    let renewalSeatFloor =
+      renewed || (previous.seatQuantity !== null && item.quantity > previous.seatQuantity)
+        ? null
+        : (previous.renewalSeatFloor ?? null);
     if (scheduledSeatChange !== null) {
       if (renewed && item.periodStart.getTime() >= scheduledSeatChange.effectiveAt.getTime()) {
         // Billing sets the new period to max(requested, active seats) once it reads them.
@@ -149,6 +155,8 @@ export function subscribedRecord(
       scheduledPlanChange: observed.cancelAtPeriodEnd
         ? { plan: 'free', effectiveAt: item.periodEnd }
         : null,
+      // A new subscription never inherits the renewal floor of an earlier one.
+      renewalSeatFloor: null,
     },
   };
 }

@@ -173,7 +173,9 @@ None.
   from the start of the period (`seats-increased`); and moves a pending decrease's renewal phase
   to the greater of the request and the seats in use (`seat-decrease-adjusted`). The renewal floor
   is kept while the period is past due, unpaid or paused, and dropped only once an active or
-  trialing period was checked.
+  trialing period was checked. It belongs to the renewal it was recorded for: an owner's seat or
+  plan change, a seat increase read from Stripe, a later period or the end of the subscription
+  drops it, and a new subscription never inherits it.
 - On Team the seat limit is the billed quantity with the Free seats as floor until
   `BILLING_SEAT_DECREASE_ENABLED`, then the quantity itself; a lower Team limit is published only
   with that flag.

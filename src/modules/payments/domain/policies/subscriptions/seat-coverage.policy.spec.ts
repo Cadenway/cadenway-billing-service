@@ -4,7 +4,7 @@ import type { ObservedSubscription } from '../../value-objects/subscriptions/obs
 import type { SubscriptionRecord } from '../../value-objects/subscriptions/subscription-record.value-object.js';
 import { resolveMutationOutcome } from './mutation-outcome.policy.js';
 import { decideSeatCoverage } from './seat-coverage.policy.js';
-import { syncSubscriptionRecord } from './subscription-record-sync.policy.js';
+import { subscribedRecord, syncSubscriptionRecord } from './subscription-record-sync.policy.js';
 
 const start = new Date('2026-03-01T00:00:00Z');
 const renewal = new Date('2027-03-01T00:00:00Z');
@@ -116,5 +116,81 @@ describe('seat coverage policy', () => {
       seatQuantityChanged: true,
       record: { seatQuantity: 21, renewalSeatFloor: null },
     });
+  });
+
+  it('never lowers an owner increase made after the renewal floor was recorded', () => {
+    const renewed: SubscriptionRecord = { ...record, seatQuantity: 18, renewalSeatFloor: 18 };
+    const increase = {
+      kind: 'increase-seats',
+      subscriptionId: 'sub_atelier_nord',
+      quantity: 30,
+      seatsInUse: 12,
+      releaseScheduleId: null,
+    } as const;
+    const outcome = resolveMutationOutcome(renewed, increase, {
+      subscriptionId: 'sub_atelier_nord',
+      status: 'active',
+      item: {
+        priceId: 'price_team_year',
+        interval: 'year',
+        unitAmountMinorUnits: 6000,
+        currency: 'EUR',
+        quantity: 30,
+        periodStart: start,
+        periodEnd: renewal,
+      },
+      cancelAtPeriodEnd: false,
+      scheduleId: null,
+      renewalPhaseQuantity: null,
+    });
+    if (outcome.kind !== 'present') throw new Error('Expected the increase to be present.');
+    expect(outcome.record.renewalSeatFloor).toBeNull();
+    expect(decideSeatCoverage(outcome.record, 12)).toEqual({ kind: 'unchanged' });
+  });
+
+  it('drops the floor when Stripe raises the seats, renews again or ends the subscription', () => {
+    const renewed: SubscriptionRecord = { ...record, seatQuantity: 18, renewalSeatFloor: 18 };
+    const observed: ObservedSubscription = {
+      subscriptionId: 'sub_atelier_nord',
+      status: 'active',
+      item: {
+        priceId: 'price_team_year',
+        interval: 'year',
+        unitAmountMinorUnits: 6000,
+        currency: 'EUR',
+        quantity: 22,
+        periodStart: start,
+        periodEnd: renewal,
+      },
+      cancelAtPeriodEnd: false,
+      scheduleId: null,
+      renewalPhaseQuantity: null,
+    };
+    expect(syncSubscriptionRecord(renewed, observed, 'team')?.record.renewalSeatFloor).toBeNull();
+    const later = new Date('2028-03-01T00:00:00Z');
+    expect(
+      syncSubscriptionRecord(
+        renewed,
+        {
+          ...observed,
+          item: observed.item && {
+            ...observed.item,
+            quantity: 18,
+            periodStart: renewal,
+            periodEnd: later,
+          },
+        },
+        'team',
+      )?.record.renewalSeatFloor,
+    ).toBeNull();
+    const ended = syncSubscriptionRecord(
+      renewed,
+      { ...observed, status: 'canceled', item: null },
+      'free',
+    );
+    expect(ended?.record.renewalSeatFloor).toBeNull();
+    expect(
+      subscribedRecord(ended?.record ?? renewed, observed)?.record.renewalSeatFloor,
+    ).toBeNull();
   });
 });

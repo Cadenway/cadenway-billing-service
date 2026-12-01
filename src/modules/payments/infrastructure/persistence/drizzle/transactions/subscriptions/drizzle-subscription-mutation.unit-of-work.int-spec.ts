@@ -503,6 +503,37 @@ describe('subscription mutation reservations on PostgreSQL', () => {
     expect(floor).toEqual({ renewal_seat_floor: null, version: '7' });
   });
 
+  it('does not lower an owner increase committed after the renewal floor', async () => {
+    const organizationId = await atelierNord();
+    await inTenant(organizationId, () =>
+      tenant.run(async ({ client }) => {
+        await client.query(
+          'update subscription_records set renewal_seat_floor = 18 where organization_id = $1',
+          [organizationId],
+        );
+      }),
+    );
+    const reservation = await reserve(seats(organizationId, 'seats-27', 27), 27);
+    if (reservation.status !== 'claimed') throw new Error('Expected a claim.');
+    await expect(commit(reservation.claim, 27)).resolves.toMatchObject({ version: 8 });
+
+    await expect(
+      inTenant(organizationId, () =>
+        work.reserveSystem(organizationId, (state) => decideSeatCoverage(state.record, 12)),
+      ),
+    ).resolves.toEqual({ status: 'unchanged' });
+    const row = await inTenant(organizationId, () =>
+      tenant.run(async ({ client }) => {
+        const result = await client.query(
+          'select seat_quantity, renewal_seat_floor from subscription_records where organization_id = $1',
+          [organizationId],
+        );
+        return result.rows[0];
+      }),
+    );
+    expect(row).toEqual({ seat_quantity: '27', renewal_seat_floor: null });
+  });
+
   it('creates the record of an earlier Team customer once, from the Stripe read', async () => {
     const organizationId = randomUUID();
     const suffix = organizationId.replaceAll('-', '');
