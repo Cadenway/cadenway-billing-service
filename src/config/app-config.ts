@@ -41,7 +41,17 @@ import { z } from 'zod';
  *   `BILLING_STRIPE_TEAM_PRICE_IDS` gate and configure canonical provider settlement.
  * - `BILLING_STRIPE_FREE_RETURN_ENABLED` allows verified cancellation to restore Free limits.
  * - `BILLING_STRIPE_WEBHOOK_INBOX_ENABLED` admits eligible deliveries before settlement.
+ * - `BILLING_SALES_REQUESTS_ENABLED` accepts Enterprise sales requests and lists their event as
+ *   restricted; `IDENTITY_SERVICE_URL` locates the verified address of the requester.
+ * - `BILLING_SEAT_DECREASE_ENABLED` allows scheduled seat decreases and Team seat limits equal to
+ *   the billed quantity, below the Free seats; enable it once Organization applies a lower Team
+ *   seat limit under its seat admission lock.
  * - `BILLING_STRIPE_INVOICE_CURSOR_KEY` enables linked invoice reads and seals their cursors.
+ * - `BILLING_STRIPE_PORTAL_CONFIGURATION_ID` enables Billing Portal sessions with that Stripe
+ *   portal configuration; they return to `BILLING_WEB_ORIGIN` followed by the requested path or
+ *   `BILLING_WEB_BILLING_PATH`.
+ * - `BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID` and `BILLING_STRIPE_TEAM_YEARLY_PRICE_ID` name the allowed
+ *   Team prices the plan catalog and Checkout offer per interval.
  * - `ORGANIZATION_SERVICE_URL`, `STORAGE_SERVICE_URL` and `INTERNAL_TOKEN_PRIVATE_JWK`
  *   identify and authenticate the authority reads when the worker is enabled.
  *
@@ -58,10 +68,18 @@ export type AppConfig = BaseConfig &
     readonly BILLING_STRIPE_SETTLEMENT_ENABLED: boolean;
     readonly BILLING_STRIPE_FREE_RETURN_ENABLED: boolean;
     readonly BILLING_STRIPE_WEBHOOK_INBOX_ENABLED: boolean;
+    readonly BILLING_SEAT_DECREASE_ENABLED: boolean;
+    readonly BILLING_SALES_REQUESTS_ENABLED: boolean;
+    readonly IDENTITY_SERVICE_URL?: string | undefined;
     readonly BILLING_STRIPE_API_KEY?: string | undefined;
     readonly BILLING_STRIPE_TEAM_PRICE_IDS?: readonly string[] | undefined;
     readonly BILLING_STRIPE_INVOICE_CURSOR_KEY?: string | undefined;
     readonly BILLING_STRIPE_CHECKOUT_PRICE_ID?: string | undefined;
+    readonly BILLING_STRIPE_PORTAL_CONFIGURATION_ID?: string | undefined;
+    readonly BILLING_WEB_ORIGIN?: string | undefined;
+    readonly BILLING_WEB_BILLING_PATH: string;
+    readonly BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID?: string | undefined;
+    readonly BILLING_STRIPE_TEAM_YEARLY_PRICE_ID?: string | undefined;
     readonly BILLING_STRIPE_CHECKOUT_SUCCESS_URL?: string | undefined;
     readonly BILLING_STRIPE_CHECKOUT_CANCEL_URL?: string | undefined;
     readonly ORGANIZATION_SERVICE_URL?: string | undefined;
@@ -70,7 +88,7 @@ export type AppConfig = BaseConfig &
   };
 
 /** Parses a source origin without accepting credentials or a service-specific path. */
-function sourceOrigin(service: 'Organization' | 'Storage'): z.ZodType<string> {
+function sourceOrigin(service: 'Organization' | 'Storage' | 'Identity'): z.ZodType<string> {
   return z
     .url({ protocol: /^https?$/u, error: `Expected the http:// or https:// origin of ${service}.` })
     .transform((value, context) => {
@@ -123,6 +141,8 @@ const stripeTeamPrices = stripeList(
     .max(8),
   'Expected one to eight Stripe Team price IDs as JSON.',
 );
+
+const stripePriceId = z.string().regex(/^price_[A-Za-z0-9_]{1,249}$/u);
 
 /** Loads optional public verification keys for one quota owner using the kit's validation. */
 function optionalQuotaIssuer(issuer: 'organization-service' | 'storage-service') {
@@ -182,15 +202,55 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),
+    BILLING_SEAT_DECREASE_ENABLED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
+    BILLING_SALES_REQUESTS_ENABLED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
+    IDENTITY_SERVICE_URL: sourceOrigin('Identity').optional(),
     BILLING_STRIPE_API_KEY: z
       .string()
       .regex(/^(?:sk|rk)_(?:test|live)_[A-Za-z0-9_]{1,255}$/u)
       .optional(),
     BILLING_STRIPE_TEAM_PRICE_IDS: stripeTeamPrices.optional(),
-    BILLING_STRIPE_CHECKOUT_PRICE_ID: z
+    BILLING_STRIPE_CHECKOUT_PRICE_ID: stripePriceId.optional(),
+    BILLING_STRIPE_PORTAL_CONFIGURATION_ID: z
       .string()
-      .regex(/^price_[A-Za-z0-9_]{1,249}$/u)
+      .regex(/^bpc_[A-Za-z0-9_]{1,250}$/u)
       .optional(),
+    BILLING_WEB_ORIGIN: z
+      .url({ protocol: /^https?$/u })
+      .transform((value, context) => {
+        const url = new URL(value);
+        const loopback =
+          ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ||
+          url.hostname.endsWith('.localhost');
+        if (
+          (url.protocol !== 'https:' && !loopback) ||
+          url.username ||
+          url.password ||
+          url.pathname !== '/' ||
+          url.search ||
+          url.hash
+        ) {
+          context.addIssue({
+            code: 'custom',
+            message: 'Expected the HTTPS origin of the web app.',
+          });
+          return z.NEVER;
+        }
+        return url.origin;
+      })
+      .optional(),
+    BILLING_WEB_BILLING_PATH: z
+      .string()
+      .regex(/^\/(?!\/)[A-Za-z0-9._~%/?=&-]{0,511}$/u)
+      .default('/organization/billing'),
+    BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID: stripePriceId.optional(),
+    BILLING_STRIPE_TEAM_YEARLY_PRICE_ID: stripePriceId.optional(),
     BILLING_STRIPE_CHECKOUT_SUCCESS_URL: checkoutReturnUrl.optional(),
     BILLING_STRIPE_CHECKOUT_CANCEL_URL: checkoutReturnUrl.optional(),
     BILLING_STRIPE_INVOICE_CURSOR_KEY: z
@@ -215,6 +275,31 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
         code: 'custom',
         path: ['BILLING_STRIPE_FREE_RETURN_ENABLED'],
         message: 'Stripe settlement is required to restore the Free allowance after cancellation.',
+      });
+    }
+    if (config.BILLING_SALES_REQUESTS_ENABLED) {
+      for (const key of ['IDENTITY_SERVICE_URL', 'INTERNAL_TOKEN_PRIVATE_JWK'] as const) {
+        if (config[key] === undefined) {
+          context.addIssue({
+            code: 'custom',
+            path: [key],
+            message: 'Required for sales requests.',
+          });
+        }
+      }
+      if (!config.BILLING_USAGE_ENABLED) {
+        context.addIssue({
+          code: 'custom',
+          path: ['BILLING_SALES_REQUESTS_ENABLED'],
+          message: 'Sales requests report the measured seats in use: enable Billing usage.',
+        });
+      }
+    }
+    if (config.BILLING_SEAT_DECREASE_ENABLED && !config.BILLING_STRIPE_SETTLEMENT_ENABLED) {
+      context.addIssue({
+        code: 'custom',
+        path: ['BILLING_SEAT_DECREASE_ENABLED'],
+        message: 'Stripe settlement is required to schedule seat decreases.',
       });
     }
     if (config.BILLING_STRIPE_WEBHOOK_INBOX_ENABLED && !config.BILLING_STRIPE_SETTLEMENT_ENABLED) {
@@ -247,7 +332,36 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
         }
       }
     }
-    if (config.BILLING_STRIPE_SETTLEMENT_ENABLED || config.BILLING_STRIPE_INVOICE_CURSOR_KEY) {
+    for (const key of [
+      'BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID',
+      'BILLING_STRIPE_TEAM_YEARLY_PRICE_ID',
+    ] as const) {
+      const offered = config[key];
+      if (offered !== undefined && !config.BILLING_STRIPE_TEAM_PRICE_IDS?.includes(offered)) {
+        context.addIssue({
+          code: 'custom',
+          path: [key],
+          message: 'An offered Team price must be one of the allowed Team prices.',
+        });
+      }
+    }
+    if (
+      config.BILLING_STRIPE_PORTAL_CONFIGURATION_ID !== undefined &&
+      config.BILLING_WEB_ORIGIN === undefined
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['BILLING_WEB_ORIGIN'],
+        message: 'Required for the Billing Portal return URL.',
+      });
+    }
+    if (
+      config.BILLING_STRIPE_SETTLEMENT_ENABLED ||
+      config.BILLING_STRIPE_PORTAL_CONFIGURATION_ID ||
+      config.BILLING_STRIPE_INVOICE_CURSOR_KEY ||
+      config.BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID ||
+      config.BILLING_STRIPE_TEAM_YEARLY_PRICE_ID
+    ) {
       const key = config.BILLING_STRIPE_API_KEY;
       if (
         key === undefined ||

@@ -9,8 +9,13 @@ import {
   stripeReconciliationReceipts,
   stripeSubscriptionSnapshots,
 } from '../../schemas/subscriptions/stripe-subscriptions.schema.js';
+import type { BillingEntitlement } from '../../../../../application/models/subscriptions/billing-entitlement.model.js';
+import { syncSubscriptionRecord } from '../../../../../domain/policies/subscriptions/subscription-record-sync.policy.js';
+import type { ObservedSubscription } from '../../../../../domain/value-objects/subscriptions/observed-subscription.value-object.js';
+import type { SubscriptionRecordOutbox } from '../../../../messaging/outbox/subscriptions/subscription-record-outbox.adapter.js';
 import { lockBillingEntitlement } from './lock-billing-entitlement.transaction.js';
 import type { StripeEntitlementFence } from './stripe-entitlement-fence.transaction.js';
+import { lockSubscription, writeSubscriptionRecord } from './subscription-record.transaction.js';
 
 type Entitlement = Extract<StripeSubscriptionDecision, { readonly kind: 'apply' }>;
 
@@ -21,6 +26,10 @@ export class DrizzleStripeReconciliationUnitOfWork implements StripeReconciliati
   public constructor(
     private readonly runner: TenantTransactionRunner<DatabaseSchema>,
     private readonly fence: StripeEntitlementFence,
+    private readonly records?: {
+      readonly legacy: BillingEntitlement;
+      readonly outbox: Pick<SubscriptionRecordOutbox, 'append'>;
+    },
   ) {}
   // #endregion
 
@@ -30,6 +39,7 @@ export class DrizzleStripeReconciliationUnitOfWork implements StripeReconciliati
     organizationId: string,
     work: (transaction: StripeReconciliationTransaction) => Promise<T>,
   ): Promise<T> {
+    const records = this.records;
     return this.runner.run(async (scope) => {
       if (scope.kind !== 'tenant' || scope.organizationId !== organizationId) {
         throw new Error('Stripe reconciliation organization does not match the tenant scope.');
@@ -53,6 +63,14 @@ export class DrizzleStripeReconciliationUnitOfWork implements StripeReconciliati
             [organizationId],
           );
           if (pending.rows.length !== 0) return null;
+          // A subscription mutation reservation, expired or not, holds back Stripe events of
+          // the organization until it is resolved (`Subscription mutations`).
+          const reserved = await scope.client.query(
+            `select 1 from subscription_records
+             where organization_id = $1 and reservation_id is not null limit 1`,
+            [organizationId],
+          );
+          if (reserved.rows.length !== 0) return null;
           const [row] = await scope.db
             .select()
             .from(stripeBindings)
@@ -156,6 +174,32 @@ export class DrizzleStripeReconciliationUnitOfWork implements StripeReconciliati
             });
           return 'applied';
         },
+        ...(records === undefined
+          ? {}
+          : {
+              syncRecord: async (observed: ObservedSubscription) => {
+                requireLock();
+                const { legacy, outbox } = records;
+                const locked = await lockSubscription(scope, organizationId, legacy, {
+                  missingTeam: 'accept',
+                });
+                if (locked === null || locked.reservation?.reservation_id != null) return;
+                const sync = syncSubscriptionRecord(
+                  locked.state.record,
+                  observed,
+                  locked.state.entitlement.plan,
+                );
+                if (sync === null) return;
+                await writeSubscriptionRecord(scope, organizationId, sync.record);
+                await outbox.append(
+                  scope,
+                  organizationId,
+                  null,
+                  { record: sync.record, entitlement: locked.state.entitlement },
+                  sync.changes,
+                );
+              },
+            }),
         settle: async (eventId) => {
           requireLock();
           await scope.db.insert(stripeReconciliationReceipts).values({ organizationId, eventId });

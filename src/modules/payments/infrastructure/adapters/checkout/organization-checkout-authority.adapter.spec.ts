@@ -42,12 +42,14 @@ describe('Organization Checkout seat authority', () => {
     const authority = fixture();
     authority.fetch.mockResolvedValueOnce(snapshot(seatCount));
 
-    await expect(authority.prepare(organizationId, providerKey)).resolves.toEqual({
-      organizationId,
-      providerKey,
-      ...settings,
-      quantity: 5,
-    });
+    await expect(authority.prepare(organizationId, providerKey, settings.priceId)).resolves.toEqual(
+      {
+        organizationId,
+        providerKey,
+        ...settings,
+        quantity: 5,
+      },
+    );
     expect(authority.readEntitlement).toHaveBeenCalledExactlyOnceWith(organizationId);
     expect(authority.fetch).toHaveBeenCalledTimes(1);
     expect(authority.fetch.mock.calls[0]).toMatchObject([
@@ -66,7 +68,9 @@ describe('Organization Checkout seat authority', () => {
       const authority = fixture();
       authority.fetch.mockResolvedValueOnce(snapshot({ activeSeatCount: quantity }));
 
-      await expect(authority.prepare(organizationId, providerKey)).resolves.toEqual({
+      await expect(
+        authority.prepare(organizationId, providerKey, settings.priceId),
+      ).resolves.toEqual({
         organizationId,
         providerKey,
         ...settings,
@@ -85,14 +89,18 @@ describe('Organization Checkout seat authority', () => {
   ])('fails closed on invalid or too-small seat evidence %j', async (invalid) => {
     const authority = fixture();
     authority.fetch.mockResolvedValueOnce(snapshot(invalid));
-    await expect(authority.prepare(organizationId, providerKey)).resolves.toBeNull();
+    await expect(
+      authority.prepare(organizationId, providerKey, settings.priceId),
+    ).resolves.toBeNull();
     expect(authority.fetch).toHaveBeenCalledTimes(1);
   });
 
   it('refuses Checkout if the effective Team allowance would reduce the existing seat limit', async () => {
     const authority = fixture({ ...free, seatLimit: 6 });
     authority.fetch.mockResolvedValueOnce(snapshot(seatCount));
-    await expect(authority.prepare(organizationId, providerKey)).resolves.toBeNull();
+    await expect(
+      authority.prepare(organizationId, providerKey, settings.priceId),
+    ).resolves.toBeNull();
   });
 
   it.each([
@@ -102,7 +110,9 @@ describe('Organization Checkout seat authority', () => {
     'fails closed before reading Organization when committed limits prohibit Checkout',
     async (entitlement) => {
       const authority = fixture(entitlement);
-      await expect(authority.prepare(organizationId, providerKey)).resolves.toBeNull();
+      await expect(
+        authority.prepare(organizationId, providerKey, settings.priceId),
+      ).resolves.toBeNull();
       expect(authority.fetch).not.toHaveBeenCalled();
     },
   );
@@ -111,8 +121,12 @@ describe('Organization Checkout seat authority', () => {
     const authority = fixture();
     authority.fetch.mockRejectedValueOnce(new Error('upstream details'));
     authority.fetch.mockResolvedValueOnce(snapshot(seatCount, 'public, max-age=60'));
-    await expect(authority.prepare(organizationId, providerKey)).resolves.toBeNull();
-    await expect(authority.prepare(organizationId, providerKey)).resolves.toBeNull();
+    await expect(
+      authority.prepare(organizationId, providerKey, settings.priceId),
+    ).resolves.toBeNull();
+    await expect(
+      authority.prepare(organizationId, providerKey, settings.priceId),
+    ).resolves.toBeNull();
   });
 
   it('rejects an oversized body even when Organization omits Content-Length', async () => {
@@ -122,6 +136,8 @@ describe('Organization Checkout seat authority', () => {
         headers: { 'Cache-Control': 'private, no-store', 'Content-Type': 'application/json' },
       }),
     );
-    await expect(authority.prepare(organizationId, providerKey)).resolves.toBeNull();
+    await expect(
+      authority.prepare(organizationId, providerKey, settings.priceId),
+    ).resolves.toBeNull();
   });
 });

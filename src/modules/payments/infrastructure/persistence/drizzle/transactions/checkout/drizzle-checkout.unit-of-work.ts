@@ -24,6 +24,7 @@ const stripeCustomerId = z
 const checkoutRowSchema = z.object({
   id: z.uuid(),
   plan: z.string(),
+  checkout_interval: z.enum(['month', 'year']).nullable(),
   provider_key: z.string(),
   provider_customer_id: stripeCustomerId.nullable(),
   price_id: z.string().nullable(),
@@ -89,7 +90,7 @@ export class DrizzleCheckoutUnitOfWork implements CheckoutUnitOfWork {
       await lockBillingEntitlement(scope, input.organizationId, 'shared');
       await this.lockCheckout(scope, input.organizationId);
       const found = await scope.client.query(
-        `select id, plan, provider_key, price_id, quantity, success_url, cancel_url, response_url,
+        `select id, plan, checkout_interval, provider_key, price_id, quantity, success_url, cancel_url, response_url,
            provider_expires_at, provider_customer_id,
            provider_started_at is not null as provider_started,
            completed_at > clock_timestamp() - interval '24 hours' as replayable,
@@ -103,7 +104,12 @@ export class DrizzleCheckoutUnitOfWork implements CheckoutUnitOfWork {
       const existing =
         found.rows[0] === undefined ? undefined : checkoutRowSchema.parse(found.rows[0]);
       if (existing) {
-        if (existing.plan !== input.plan) return { status: 'key-reused' };
+        if (
+          existing.plan !== input.plan ||
+          existing.checkout_interval !== (input.interval ?? null)
+        ) {
+          return { status: 'key-reused' };
+        }
         if (existing.response_url !== null) {
           return existing.replayable
             ? { status: 'replay', url: existing.response_url }
@@ -121,7 +127,7 @@ export class DrizzleCheckoutUnitOfWork implements CheckoutUnitOfWork {
       }
 
       const active = await scope.client.query(
-        `select id, plan, provider_key, price_id, quantity, success_url, cancel_url, response_url,
+        `select id, plan, checkout_interval, provider_key, price_id, quantity, success_url, cancel_url, response_url,
            provider_expires_at, provider_customer_id,
            provider_started_at is not null as provider_started,
            completed_at > clock_timestamp() - interval '24 hours' as replayable,
@@ -143,12 +149,13 @@ export class DrizzleCheckoutUnitOfWork implements CheckoutUnitOfWork {
       }
       const inserted = await scope.client.query(
         `with generated as (select uuidv7() as id)
-         insert into stripe_checkout_attempts (id, organization_id, actor_id, key_digest, plan, provider_key)
-         select id, $1, $2, $3, $4, 'checkout_' || id::text from generated
-         returning id, plan, provider_key, price_id, quantity, success_url, cancel_url, response_url,
+         insert into stripe_checkout_attempts
+           (id, organization_id, actor_id, key_digest, plan, checkout_interval, provider_key)
+         select id, $1, $2, $3, $4, $5, 'checkout_' || id::text from generated
+         returning id, plan, checkout_interval, provider_key, price_id, quantity, success_url, cancel_url, response_url,
            provider_expires_at, provider_customer_id, false as provider_started, false as replayable,
            false as leased, false as resolved`,
-        [input.organizationId, input.actorId, digest, input.plan],
+        [input.organizationId, input.actorId, digest, input.plan, input.interval ?? null],
       );
       const row = inserted.rows[0];
       if (!row) throw new Error('Checkout reservation was not inserted.');

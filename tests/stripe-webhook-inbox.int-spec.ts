@@ -612,6 +612,13 @@ describe('durable Stripe subscription deliveries', () => {
         [eventId],
       );
       expect(reset.rowCount).toBe(1);
+      // The settled organization has its subscription record, so the recovery worker has no
+      // record to create from Stripe and every Stripe read below would come from the inbox.
+      await client.query(
+        `insert into subscription_records (organization_id, version, plan, status, seat_quantity)
+         values ($1, 1, 'team', 'active', 8) on conflict (organization_id) do nothing`,
+        [organizationId],
+      );
       await client.query('commit');
     } catch (error) {
       await client.query('rollback');

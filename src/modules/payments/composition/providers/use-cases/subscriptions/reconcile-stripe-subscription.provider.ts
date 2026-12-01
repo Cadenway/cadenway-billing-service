@@ -8,6 +8,7 @@ import { GetFreePlan } from '../../../../../plans/public/limits/get-free-plan.js
 import { ReconcileStripeSubscription } from '../../../../application/use-cases/commands/subscriptions/reconcile-stripe-subscription/reconcile-stripe-subscription.use-case.js';
 import { createStripeSubscriptionProvider } from '../../../../infrastructure/adapters/stripe/stripe-subscription-provider.adapter.js';
 import { StripeEntitlementOutbox } from '../../../../infrastructure/messaging/outbox/subscriptions/stripe-entitlement-outbox.adapter.js';
+import { SubscriptionRecordOutbox } from '../../../../infrastructure/messaging/outbox/subscriptions/subscription-record-outbox.adapter.js';
 import { DrizzleStripeBindingReader } from '../../../../infrastructure/persistence/drizzle/repositories/subscriptions/drizzle-stripe-binding.repository.js';
 import { DrizzleStripeReconciliationUnitOfWork } from '../../../../infrastructure/persistence/drizzle/transactions/subscriptions/drizzle-stripe-reconciliation.unit-of-work.js';
 import { StripeEntitlementOutboxFence } from '../../../../infrastructure/persistence/drizzle/transactions/subscriptions/stripe-entitlement-outbox-fence.transaction.js';
@@ -32,20 +33,26 @@ export const reconcileStripeSubscriptionProvider: FactoryProvider<ReconcileStrip
       const liveMode = config.BILLING_STRIPE_WEBHOOK_MODE === 'live';
       const { seats, storageBytes } = plans.execute();
       const freeReturnEnabled = config.BILLING_STRIPE_FREE_RETURN_ENABLED;
+      const decreases = config.BILLING_SEAT_DECREASE_ENABLED;
       const fence = new StripeEntitlementOutboxFence(
         { seatLimit: seats, storageByteLimit: storageBytes },
         new StripeEntitlementOutbox(writer),
         freeReturnEnabled,
+        decreases,
       );
       return new ReconcileStripeSubscription(
         new DrizzleStripeBindingReader(tenant),
         createStripeSubscriptionProvider(key, liveMode),
-        new DrizzleStripeReconciliationUnitOfWork(tenant, fence),
+        new DrizzleStripeReconciliationUnitOfWork(tenant, fence, {
+          legacy: { plan: 'free', seatLimit: seats, storageByteLimit: storageBytes, version: 0 },
+          outbox: new SubscriptionRecordOutbox(writer),
+        }),
         {
           liveMode,
           teamPriceIds: prices,
           freePlanLimits: { seats, storageBytes },
           freeReturnEnabled,
+          teamSeatFloor: decreases ? 1 : seats,
         },
       );
     },

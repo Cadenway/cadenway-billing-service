@@ -12,6 +12,7 @@ export interface CheckoutAuthority {
   readonly prepare: (
     organizationId: string,
     providerKey: string,
+    priceId: string,
   ) => Promise<CheckoutProviderRequest | null>;
   // #endregion
 }

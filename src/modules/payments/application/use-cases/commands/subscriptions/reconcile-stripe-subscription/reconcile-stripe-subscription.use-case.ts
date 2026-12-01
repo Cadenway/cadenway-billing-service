@@ -49,6 +49,8 @@ export class ReconcileStripeSubscription {
       return { status: committed ? 'duplicate' : 'retry' };
     }
     const subscription = await this.provider.retrieve(snapshot.binding.subscriptionId);
+    // The record keeps the price, period and schedule this same read shows.
+    const observed = subscription.observed;
 
     return this.work.run(input.organizationId, async (transaction) => {
       const current = await transaction.lockBinding();
@@ -69,6 +71,7 @@ export class ReconcileStripeSubscription {
       }
       const result = await transaction.apply(decision);
       if (result === 'deferred') return { status: 'retry' };
+      if (observed !== undefined) await transaction.syncRecord?.(observed);
       await transaction.settle(input.eventId);
       return { status: result };
     });

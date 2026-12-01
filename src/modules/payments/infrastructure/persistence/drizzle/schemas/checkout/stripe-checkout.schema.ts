@@ -22,6 +22,7 @@ export const stripeCheckoutAttempts = pgTable(
     actorId: uuid('actor_id').notNull(),
     keyDigest: text('key_digest').notNull(),
     plan: text('plan').notNull(),
+    checkoutInterval: text('checkout_interval'),
     providerKey: text('provider_key').notNull(),
     priceId: text('price_id'),
     quantity: bigint('quantity', { mode: 'number' }),
@@ -56,6 +57,10 @@ export const stripeCheckoutAttempts = pgTable(
       .where(sql`${table.resolvedAt} is null`),
     check('stripe_checkout_attempts_key_digest_check', sql`${table.keyDigest} ~ '^[a-f0-9]{64}$'`),
     check('stripe_checkout_attempts_plan_check', sql`${table.plan} = 'team'`),
+    check(
+      'stripe_checkout_attempts_interval_check',
+      sql`${table.checkoutInterval} is null or ${table.checkoutInterval} in ('month', 'year')`,
+    ),
     check(
       'stripe_checkout_attempts_version_check',
       sql`${table.version} between 1 and 9007199254740991`,

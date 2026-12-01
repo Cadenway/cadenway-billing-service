@@ -2,6 +2,7 @@ import Stripe from 'stripe';
 import { z } from 'zod';
 
 import type { StripeSubscriptionProvider } from '../../../application/ports/outbound/providers/subscriptions/stripe-subscription-provider.port.js';
+import { readObservedSubscription } from './stripe-subscription-mutation.adapter.js';
 
 type SubscriptionObservation = Awaited<ReturnType<StripeSubscriptionProvider['retrieve']>>;
 
@@ -83,7 +84,7 @@ export function createStripeSubscriptionProvider(
 
       let response: unknown;
       try {
-        response = await stripe.subscriptions.retrieve(id);
+        response = await stripe.subscriptions.retrieve(id, { expand: ['schedule'] });
       } catch {
         // Stripe errors can carry request headers and provider response data.
         throw unavailable();
@@ -116,6 +117,7 @@ function readSubscription(
     collectionPaused: value.pause_collection !== null,
     hasMoreItems: value.items.has_more,
     items: value.status === 'canceled' ? [] : readSeatItem(value.items, id, liveMode),
+    observed: readObservedSubscription(response, id, liveMode) ?? undefined,
   };
 }
 

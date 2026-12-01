@@ -1,0 +1,2 @@
+ALTER TABLE "subscription_records" ADD COLUMN "renewal_seat_floor" bigint;--> statement-breakpoint
+ALTER TABLE "subscription_records" ADD CONSTRAINT "subscription_records_renewal_seat_floor_check" CHECK ("subscription_records"."renewal_seat_floor" is null or "subscription_records"."renewal_seat_floor" between 1 and 10000);

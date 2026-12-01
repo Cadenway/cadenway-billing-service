@@ -18,6 +18,7 @@ export class ReconcileStripeCheckout {
     private readonly subscriptions: StripeSubscriptionProvider,
     private readonly settlement: StripeCheckoutSettlement,
     private readonly settings: StripeSubscriptionReconciliation['settings'],
+    private readonly coverSeats?: (organizationId: string) => Promise<unknown>,
   ) {}
   // #endregion
 
@@ -104,14 +105,20 @@ export class ReconcileStripeCheckout {
     )
       return { status: 'retry' };
 
-    return {
-      status: await this.settlement.settle({
-        organizationId,
-        eventId,
-        session,
-        decision,
-      }),
-    };
+    const observed = subscription.observed;
+    const status = await this.settlement.settle({
+      organizationId,
+      eventId,
+      session,
+      decision,
+      ...(observed === undefined ? {} : { observed }),
+    });
+    // The quantity was fixed when the session was created; members may have joined since.
+    // Seat coverage reads the active seats now and raises the period when they exceed it.
+    if (status === 'applied' && this.coverSeats !== undefined) {
+      await this.coverSeats(organizationId).catch(() => undefined);
+    }
+    return { status };
   }
   // #endregion
 }

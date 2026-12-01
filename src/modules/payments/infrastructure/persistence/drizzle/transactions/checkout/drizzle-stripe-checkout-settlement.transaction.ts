@@ -4,11 +4,19 @@ import { z } from 'zod';
 import type { StripeCheckoutSettlement } from '../../../../../application/ports/outbound/transactions/checkout/stripe-checkout-settlement.port.js';
 import { effectiveTeamSeatLimit } from '../../../../../domain/policies/subscriptions/stripe-subscription.policy.js';
 import type { StripeSubscriptionDecision } from '../../../../../domain/value-objects/subscriptions/stripe-subscription-decision.value-object.js';
+import type { BillingEntitlement } from '../../../../../application/models/subscriptions/billing-entitlement.model.js';
+import { subscribedRecord } from '../../../../../domain/policies/subscriptions/subscription-record-sync.policy.js';
+import type { SubscriptionRecordOutbox } from '../../../../messaging/outbox/subscriptions/subscription-record-outbox.adapter.js';
 import { lockBillingEntitlement } from '../subscriptions/lock-billing-entitlement.transaction.js';
 import type { StripeEntitlementFence } from '../subscriptions/stripe-entitlement-fence.transaction.js';
+import {
+  lockSubscription,
+  writeSubscriptionRecord,
+} from '../subscriptions/subscription-record.transaction.js';
 
 const reservation = z.object({
   id: z.uuid(),
+  actor_id: z.uuid(),
   provider_started_at: z.date().nullable(),
   provider_session_id: z.string().nullable(),
   provider_customer_id: z
@@ -41,6 +49,10 @@ export class DrizzleStripeCheckoutSettlement implements StripeCheckoutSettlement
     private readonly liveMode: boolean,
     private readonly freeSeatLimit: number,
     private readonly freeStorageByteLimit?: number,
+    private readonly records?: {
+      readonly legacy: BillingEntitlement;
+      readonly outbox: Pick<SubscriptionRecordOutbox, 'append'>;
+    },
   ) {}
   // #endregion
 
@@ -74,7 +86,7 @@ export class DrizzleStripeCheckoutSettlement implements StripeCheckoutSettlement
       if (settled.rows.length !== 0) return 'duplicate';
 
       const attempts = await scope.client.query(
-        `select id, provider_started_at, provider_session_id, provider_customer_id,
+        `select id, actor_id, provider_started_at, provider_session_id, provider_customer_id,
                 price_id, quantity, resolved_at
          from stripe_checkout_attempts
          where organization_id = $1 and provider_key = $2
@@ -226,6 +238,26 @@ export class DrizzleStripeCheckoutSettlement implements StripeCheckoutSettlement
           );
         }
         outcome = changed ? 'applied' : 'unchanged';
+        const records = this.records;
+        if (records !== undefined && input.observed !== undefined) {
+          const locked = await lockSubscription(scope, organizationId, records.legacy, {
+            missingTeam: 'accept',
+          });
+          const started =
+            locked === null ? null : subscribedRecord(locked.state.record, input.observed);
+          // Throwing rolls back the entitlement and binding written above; the delivery retries.
+          if (locked === null || started === null) {
+            throw new Error('The settled subscription cannot start its record.');
+          }
+          await writeSubscriptionRecord(scope, organizationId, started.record);
+          await records.outbox.append(
+            scope,
+            organizationId,
+            attempt.actor_id,
+            { record: started.record, entitlement: locked.state.entitlement },
+            started.changes,
+          );
+        }
       }
 
       await scope.client.query(

@@ -1,3 +1,5 @@
+import type { ObservedSubscription } from './observed-subscription.value-object.js';
+
 /** Evidence for deriving an entitlement from the current Stripe subscription. */
 export interface StripeSubscriptionReconciliation {
   // #region Properties
@@ -13,6 +15,11 @@ export interface StripeSubscriptionReconciliation {
     readonly teamPriceIds: readonly string[];
     readonly freePlanLimits: { readonly seats: number; readonly storageBytes: number };
     readonly freeReturnEnabled?: boolean;
+    /**
+     * Smallest Team seat limit: the Free seats until seat decreases are enabled, then one, so
+     * the Team limit equals the billed quantity (`BillingSeatAllocation.limit`).
+     */
+    readonly teamSeatFloor?: number;
   };
 
   /** A normalized subscription retrieved with Billing's Stripe credentials during reconciliation. */
@@ -25,6 +32,8 @@ export interface StripeSubscriptionReconciliation {
     readonly collectionPaused: boolean;
     readonly hasMoreItems: boolean;
     readonly items: readonly { readonly priceId: string; readonly quantity: number | null }[];
+    /** The same read with price, period and schedule, for the subscription record. */
+    readonly observed?: ObservedSubscription | undefined;
   };
   // #endregion
 }

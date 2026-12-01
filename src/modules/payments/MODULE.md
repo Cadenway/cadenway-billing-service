@@ -6,10 +6,13 @@ Authenticates Stripe payment deliveries. Stripe owns hosted checkout and card da
 
 ## Public entry points
 
-| Entry point                                    | Consumers |
-| ---------------------------------------------- | --------- |
-| `payments.module`                              | `usage`   |
-| `public/subscriptions/get-billing-entitlement` | `usage`   |
+| Entry point                                         | Consumers        |
+| --------------------------------------------------- | ---------------- |
+| `payments.module`                                   | `usage`, `sales` |
+| `public/subscriptions/get-billing-entitlement`      | `usage`          |
+| `public/subscriptions/read-subscription-details`    | `usage`          |
+| `public/subscriptions/schedule-billing-plan-change` | `usage`          |
+| `public/subscriptions/get-subscription-summary`     | `sales`          |
 
 ## Owned tables
 
@@ -26,6 +29,15 @@ Authenticates Stripe payment deliveries. Stripe owns hosted checkout and card da
   session can have a receipt before any subscription binding exists.
 - `stripe_webhook_inbox` admits verified event and provider identities with the locally resolved
   tenant. It holds lease and retry state, without storing request bodies or Stripe credentials.
+
+- `subscription_records` holds the versioned subscription record of an organization (plan, status,
+  price, period, billed quantity, Stripe schedule, scheduled seat decrease and return to Free)
+  and its single subscription mutation reservation: operation, owner, idempotency record, target
+  Stripe parameters, provider key, lease and fencing generation. A row exists from the first paid
+  subscription; version zero is an organization without one.
+- `subscription_requests` holds the Billing idempotency records of owner requests: the key and
+  body digests, the stored response replayed for 24 hours, and the id the Stripe idempotency key
+  of a mutation is derived from.
 
 Migration `0003_stripe_reconciliation.sql` creates the binding, snapshot and receipt tables
 with forced tenant RLS.
@@ -48,12 +60,27 @@ Migration `0009_stripe_webhook_inbox.sql` adds the inbox with forced RLS and a d
 index. A worker-only system scope can claim pending rows. Other writes use the resolved tenant.
 Migration `0010_stripe_checkout_customer.sql` adds the customer ID to the immutable Checkout
 request. The value is nullable for earlier reservations and initial purchases.
+Migration `0016_subscription_renewal_floor.sql` adds the nullable requested quantity of a
+decrease Stripe applied at the renewal, kept until Billing sets the renewed period from the active
+seats; the previous binary ignores it.
+Migration `0014_stripe_checkout_interval.sql` adds the nullable requested interval to the
+Checkout reservation; `null` is the configured Checkout price, as for earlier reservations.
+Migration `0013_subscription_records.sql` adds both subscription tables with forced tenant RLS
+and an index of reserved records by lease expiry for the recovery worker. A Team organization
+settled before it gets its record from an authenticated Stripe read: on its first details read or
+mutation, and from the recovery worker, which creates a bounded batch of missing records every
+pass, under the entitlement and binding locks, with a `reconciled` v2 event. Rollback: the
+previous binary ignores both tables.
 
 ## API
 
 - `POST /internal/v1/billing/checkout` starts hosted Team Checkout for the verified Gateway
   user and organization. Gateway checks the owner's current role before forwarding every call.
-  The service replays the original URL for the same actor and key for 24 hours.
+  The service replays the original URL for the same actor and key for 24 hours. The optional
+  `interval` selects the active Team price of that interval among the prices the plan catalog
+  offers (the configured Checkout price when absent); without one it answers
+  `409 billing.price-unavailable`. The interval is stored with the reservation, so the same key
+  with another interval answers `422 idempotency.key-reused`.
 - `POST /internal/v1/billing/webhooks/stripe` verifies the exact raw bytes after the signed
   global Gateway identity is established. Replies are private and noncacheable. Unsupported
   verified event types receive an empty 204. A supported event receives 204 after committed
@@ -72,11 +99,32 @@ request. The value is nullable for earlier reservations and initial purchases.
   binding. Linked reads use a bounded Stripe page and an encrypted cursor bound to the
   organization, customer and configured mode. Replies are private and noncacheable.
 
+- `PUT /internal/v1/billing/subscription/seats` (`updateBillingSeatsInternal`),
+  `DELETE /internal/v1/billing/subscription/scheduled-seat-change`
+  (`cancelBillingSeatChangeInternal`) and
+  `DELETE /internal/v1/billing/subscription/scheduled-plan-change`
+  (`cancelBillingPlanChangeInternal`) take a Gateway user token, `If-Match` and
+  `Idempotency-Key`, run the subscription mutation protocol and answer with the record version
+  as `ETag`. Usage serves `PUT .../scheduled-plan-change` with the storage it measures and
+  `GET .../details`, both through the public entries above. Without Stripe settlement, an API
+  key and Organization's signed seat count, they answer `503 billing.unavailable`.
+
+- `POST /internal/v1/billing/portal` (`openBillingPortalInternal`) creates a Stripe Billing Portal
+  session for the bound customer with `BILLING_STRIPE_PORTAL_CONFIGURATION_ID`, returning to
+  `BILLING_WEB_ORIGIN` followed by the validated `returnPath` or `BILLING_WEB_BILLING_PATH`;
+  `payment-method-update` opens that flow. Without a binding it answers
+  `409 billing.customer-missing`; without a portal configuration or on a Stripe failure,
+  `503 billing.unavailable`. Nothing is stored or replayed.
+
 ## Events emitted
 
 - `subscription.changed.v1` carries the complete plan, limits and version after an authorized
   change, using the Billing system actor and the same tenant transaction as the snapshot
   and receipt. Delivery is at least once and can arrive out of order.
+- `subscription.changed.v2` carries every member of the subscription record after each new
+  version, with the facts of the version (`changes`) and the owner as actor for an owner's
+  request or the Checkout the owner started, the Billing system actor otherwise. It is appended
+  in the transaction of the record, alongside v1 when the entitlement changes too.
 
 ## Events consumed
 
@@ -105,7 +153,49 @@ None.
 - A committed Free snapshot is terminal for the old binding. Only a new paid Checkout can
   replace the bound subscription and restore Team.
 
+- One reservation at most per subscription record. While it exists, expired or not, every other
+  mutation answers `409 billing.subscription-change-in-progress` before any Stripe call, the
+  same request answers `409 idempotency.request-in-progress` while its holder's lease runs, and
+  Stripe subscription events of the organization wait in the inbox (or answer 503).
+- The provider key of an owner mutation is `billing_<idempotency record id>`; each Stripe
+  request appends its step. A key reused after 24 hours gets a new record, hence a new provider
+  key.
+- A seat increase applies now with `always_invoice` prorations and drops a scheduled decrease. A
+  decrease adds or replaces the schedule phase that starts at the renewal, without proration,
+  with the greater of the requested quantity and the seats in use. The current quantity removes
+  a scheduled decrease. A quantity below the active seats Organization reports is refused.
+- Seat coverage (`Seat coverage` of the internal contract): Billing never bills a Team period for
+  fewer seats than Organization reports active. Every recovery pass, and right after a settled
+  Checkout, it reads the active seats of a bounded page of Team records (cursor that wraps
+  around, renewals first) and, through the mutation protocol with the system actor: sets the
+  period after an applied decrease to the greater of the requested quantity and the active seats,
+  prorated from its start (raise or credit); raises the quantity to the seats in use, prorated
+  from the start of the period (`seats-increased`); and moves a pending decrease's renewal phase
+  to the greater of the request and the seats in use (`seat-decrease-adjusted`). The renewal floor
+  is kept while the period is past due, unpaid or paused, and dropped only once an active or
+  trialing period was checked. It belongs to the renewal it was recorded for: an owner's seat or
+  plan change, a seat increase read from Stripe, a later period or the end of the subscription
+  drops it, and a new subscription never inherits it.
+- On Team the seat limit is the billed quantity with the Free seats as floor until
+  `BILLING_SEAT_DECREASE_ENABLED`, then the quantity itself; a lower Team limit is published only
+  with that flag.
+
 ## Transactions
+
+Subscription mutations reserve the record in one tenant transaction, call Stripe outside any
+transaction with a 30-second timeout under a three-minute lease, never start a call with less
+than 35 seconds of lease left, then commit the record, the entitlement when the seats grew, both
+events and the stored response under the record lock only while their generation still holds the
+reservation. A definite Stripe refusal can follow a successful step (a schedule released or
+created), so Billing reads the subscription and its schedule back, commits what Stripe shows
+(seats move the entitlement and `subscription.changed.v1` through the quota fence, exactly as a
+committed change; a refused fence keeps the reservation), then resolves the reservation and fails
+the request; without that read the reservation stays
+for recovery. An uncertain outcome keeps it and answers 503. A retry with the same key after the lease expired,
+or the recovery worker every 30 seconds, claims it (generation plus one, renewed lease), resends
+within 23 hours of its creation and otherwise commits only what a Stripe read proves.
+A reconciled Stripe subscription event also commits the record it reads, with a v2 event from
+the system actor; a settled Checkout starts the record (`subscribed`) with the owner as actor.
 
 Provider reads happen outside the tenant transaction. Settlement locks and rechecks the binding.
 The entitlement snapshot and event receipt commit together with the writes required by the fence.

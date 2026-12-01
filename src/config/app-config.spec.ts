@@ -35,6 +35,9 @@ describe('appConfigSchema', () => {
       BILLING_STRIPE_SETTLEMENT_ENABLED: false,
       BILLING_STRIPE_FREE_RETURN_ENABLED: false,
       BILLING_STRIPE_WEBHOOK_INBOX_ENABLED: false,
+      BILLING_SEAT_DECREASE_ENABLED: false,
+      BILLING_SALES_REQUESTS_ENABLED: false,
+      BILLING_WEB_BILLING_PATH: '/organization/billing',
       INTERNAL_TOKEN_AUDIENCE: 'billing-service',
       INTERNAL_TOKEN_TRUSTED_ISSUERS: {
         'api-gateway': [
@@ -47,6 +50,42 @@ describe('appConfigSchema', () => {
         ],
       },
     });
+  });
+
+  it('starts with the defaults deploy/compose.yaml passes for every unset setting', () => {
+    const compose = readFileSync(new URL('../../deploy/compose.yaml', import.meta.url), 'utf8');
+    const defaults: Record<string, string> = {};
+    for (const match of compose.matchAll(/^ {6}([A-Z_]+): \$\{[A-Z_]+:-([^}]*)\}$/gmu)) {
+      const [, name, value] = match;
+      if (name !== undefined) defaults[name] = value ?? '';
+    }
+    expect(Object.keys(defaults)).toEqual(
+      expect.arrayContaining([
+        'BILLING_STRIPE_SETTLEMENT_ENABLED',
+        'BILLING_STRIPE_API_KEY',
+        'BILLING_STRIPE_TEAM_PRICE_IDS',
+        'BILLING_STRIPE_PORTAL_CONFIGURATION_ID',
+        'BILLING_WEB_ORIGIN',
+        'BILLING_SEAT_DECREASE_ENABLED',
+        'IDENTITY_SERVICE_URL',
+      ]),
+    );
+    expect(() => loadConfig(appConfigSchema, { ...complete, ...defaults })).not.toThrow();
+    expect(() =>
+      loadConfig(appConfigSchema, {
+        ...complete,
+        ...defaults,
+        BILLING_STRIPE_SETTLEMENT_ENABLED: 'true',
+        BILLING_SEAT_DECREASE_ENABLED: 'true',
+        BILLING_STRIPE_API_KEY: 'rk_test_fixture',
+        BILLING_STRIPE_WEBHOOK_SECRETS: '["whsec_fixture"]',
+        BILLING_STRIPE_TEAM_PRICE_IDS: '["price_team_month","price_team_year"]',
+        BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID: 'price_team_month',
+        BILLING_STRIPE_TEAM_YEARLY_PRICE_ID: 'price_team_year',
+        BILLING_STRIPE_PORTAL_CONFIGURATION_ID: 'bpc_fixture',
+        BILLING_WEB_ORIGIN: 'https://app.cadenway.example',
+      }),
+    ).not.toThrow();
   });
 
   it('accepts the committed .env.example as it is', () => {
@@ -155,6 +194,28 @@ describe('appConfigSchema', () => {
       'ORGANIZATION_SERVICE_URL',
       'INTERNAL_TOKEN_PRIVATE_JWK',
     ]);
+  });
+
+  it('offers only allowed Team prices per interval, read with a mode-matched key', () => {
+    const offered = {
+      ...complete,
+      BILLING_STRIPE_TEAM_PRICE_IDS: '["price_team_month"]',
+      BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID: 'price_team_month',
+      BILLING_STRIPE_TEAM_YEARLY_PRICE_ID: 'price_team_year',
+    };
+    const result = appConfigSchema.safeParse(offered);
+    if (result.success) throw new Error('An unlisted offered price was accepted.');
+    expect(result.error.issues.map(({ path }) => path[0])).toEqual([
+      'BILLING_STRIPE_TEAM_YEARLY_PRICE_ID',
+      'BILLING_STRIPE_API_KEY',
+    ]);
+    expect(
+      loadConfig(appConfigSchema, {
+        ...offered,
+        BILLING_STRIPE_TEAM_PRICE_IDS: '["price_team_month","price_team_year"]',
+        BILLING_STRIPE_API_KEY: 'rk_test_fixture',
+      }),
+    ).toMatchObject({ BILLING_STRIPE_TEAM_YEARLY_PRICE_ID: 'price_team_year' });
   });
 
   it('requires a mode-matched Stripe key to enable linked invoice reads', () => {

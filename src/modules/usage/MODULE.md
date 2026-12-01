@@ -8,7 +8,10 @@ memberships and Storage owns attachments.
 
 ## Public entry points
 
-None.
+| Entry point                       | Consumers |
+| --------------------------------- | --------- |
+| `usage.module`                    | `sales`   |
+| `public/usage/get-measured-usage` | `sales`   |
 
 ## Owned tables
 
@@ -33,6 +36,13 @@ continuity against the selected generation's checkpoint. This sample also checks
 delivery latch is clear and its creation time and last sequence match the certified generation. It pairs measured usage with the effective plan and both limits from one
 Payments entitlement snapshot. Otherwise it returns `503 billing.unavailable`.
 All responses use `Cache-Control: private, no-store`.
+
+`GET /internal/v1/billing/subscription/details` (`getBillingSubscriptionDetailsInternal`) adds the
+seats in use from the same verified projection to the Payments details and returns the record
+version as `ETag`. `PUT /internal/v1/billing/subscription/scheduled-plan-change`
+(`scheduleBillingPlanChangeInternal`) supplies the measured attachment bytes to the Payments
+return to Free, which reads the active seats from Organization and refuses usage above the Free
+limits. Both answer `503 billing.unavailable` without a verified usage baseline.
 
 ## Events emitted
 

@@ -92,6 +92,41 @@
       "when": 1795636216407,
       "tag": "0012_usage_advisory_evidence",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796153524529,
+      "tag": "0013_subscription_records",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796155003208,
+      "tag": "0014_stripe_checkout_interval",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1796155221835,
+      "tag": "0015_sales_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796159718767,
+      "tag": "0016_subscription_renewal_floor",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796161104856,
+      "tag": "0017_sales_request_lease_token",
+      "breakpoints": true
     }
   ]
 }

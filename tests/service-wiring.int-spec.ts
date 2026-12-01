@@ -135,10 +135,15 @@ const paymentsTables = [
   'stripe_reconciliation_receipts',
   'stripe_subscription_snapshots',
   'stripe_webhook_inbox',
+  'subscription_records',
+  'subscription_requests',
 ] as const;
 
+/** Tenant-scoped tables of the sales module. */
+const salesTables = ['sales_request_keys', 'sales_requests'] as const;
+
 /** Migrations applied on a clean or upgraded database. */
-const migrationCount = 13;
+const migrationCount = 18;
 const stripeFixtureKey = 'whsec_fixture';
 const stripeTeamPrice = 'price_team_fixture';
 
@@ -700,7 +705,7 @@ describe('billing-service wiring', () => {
     );
 
     expect(tables.rows).toEqual(
-      [...platformTables, ...paymentsTables, ...usageTables].map((tablename) => ({
+      [...platformTables, ...salesTables, ...paymentsTables, ...usageTables].map((tablename) => ({
         tablename,
         tableowner: 'billing_migrator',
       })),
@@ -847,10 +852,12 @@ describe('billing-service wiring', () => {
               cross join (values ('select'), ('insert'), ('update'), ('delete')) as privileges(name)
              where has_table_privilege(current_user, tables.name, privileges.name)
           `,
-              [[...usageTables, ...paymentsTables]],
+              [[...usageTables, ...salesTables, ...paymentsTables]],
             )
           ).rows,
-        ).toEqual([{ allowed: 4 * (usageTables.length + paymentsTables.length) }]);
+        ).toEqual([
+          { allowed: 4 * (usageTables.length + salesTables.length + paymentsTables.length) },
+        ]);
         await expect(
           application.query('create table upgrade_probe (id integer)'),
         ).rejects.toMatchObject({
@@ -888,7 +895,7 @@ describe('billing-service wiring', () => {
       { relname: 'idempotency_keys', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'outbox_events', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'processed_events', relrowsecurity: false, relforcerowsecurity: false },
-      ...paymentsTables.map((relname) => ({
+      ...[...salesTables, ...paymentsTables].map((relname) => ({
         relname,
         relrowsecurity: true,
         relforcerowsecurity: true,
@@ -902,7 +909,7 @@ describe('billing-service wiring', () => {
       { tablename: 'event_versions', policyname: 'event_versions_organization_isolation' },
       { tablename: 'idempotency_keys', policyname: 'idempotency_keys_organization_isolation' },
       { tablename: 'outbox_events', policyname: 'outbox_events_organization_isolation' },
-      ...paymentsTables.map((tablename) => ({
+      ...[...salesTables, ...paymentsTables].map((tablename) => ({
         tablename,
         policyname: `${tablename}_tenant_isolation`,
       })),
