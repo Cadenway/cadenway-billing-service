@@ -16,6 +16,7 @@ import { startBillingCheckoutProvider } from './composition/providers/use-cases/
 import { listBillingInvoicesProvider } from './composition/providers/use-cases/invoices/list-billing-invoices.provider.js';
 import { admitStripeWebhookProvider } from './composition/providers/use-cases/subscriptions/admit-stripe-webhook.provider.js';
 import { getBillingEntitlementProvider } from './composition/providers/use-cases/subscriptions/get-billing-entitlement.provider.js';
+import { openBillingPortalProvider } from './composition/providers/use-cases/portal/open-billing-portal.provider.js';
 import { readSubscriptionDetailsProvider } from './composition/providers/use-cases/subscriptions/read-subscription-details.provider.js';
 import { reconcileStripeSubscriptionProvider } from './composition/providers/use-cases/subscriptions/reconcile-stripe-subscription.provider.js';
 import {
@@ -27,6 +28,7 @@ import {
 import { BillingCheckoutController } from './presentation/http/controllers/checkout/billing-checkout.controller.js';
 import { BillingEntitlementController } from './presentation/http/controllers/entitlement/billing-entitlement.controller.js';
 import { BillingInvoicesController } from './presentation/http/controllers/invoices/billing-invoices.controller.js';
+import { BillingPortalController } from './presentation/http/controllers/portal/billing-portal.controller.js';
 import { BillingScheduledChangesController } from './presentation/http/controllers/subscriptions/billing-scheduled-changes.controller.js';
 import { BillingSeatsController } from './presentation/http/controllers/subscriptions/billing-seats.controller.js';
 import { StripeWebhookController } from './presentation/http/webhooks/stripe/stripe-webhook.controller.js';
@@ -41,6 +43,7 @@ import { StripeWebhookController } from './presentation/http/webhooks/stripe/str
     BillingInvoicesController,
     BillingSeatsController,
     BillingScheduledChangesController,
+    BillingPortalController,
   ],
   providers: [
     admitStripeWebhookProvider,
@@ -59,6 +62,7 @@ import { StripeWebhookController } from './presentation/http/webhooks/stripe/str
     scheduleBillingPlanChangeProvider,
     cancelBillingPlanChangeProvider,
     subscriptionMutationRecoveryWorkerProvider,
+    openBillingPortalProvider,
   ],
   exports: [GetBillingEntitlement, ReadSubscriptionDetails, ScheduleBillingPlanChange],
 })

@@ -45,6 +45,9 @@ import { z } from 'zod';
  *   the billed quantity, below the Free seats; enable it once Organization applies a lower Team
  *   seat limit under its seat admission lock.
  * - `BILLING_STRIPE_INVOICE_CURSOR_KEY` enables linked invoice reads and seals their cursors.
+ * - `BILLING_STRIPE_PORTAL_CONFIGURATION_ID` enables Billing Portal sessions with that Stripe
+ *   portal configuration; they return to `BILLING_WEB_ORIGIN` followed by the requested path or
+ *   `BILLING_WEB_BILLING_PATH`.
  * - `BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID` and `BILLING_STRIPE_TEAM_YEARLY_PRICE_ID` name the allowed
  *   Team prices the plan catalog and Checkout offer per interval.
  * - `ORGANIZATION_SERVICE_URL`, `STORAGE_SERVICE_URL` and `INTERNAL_TOKEN_PRIVATE_JWK`
@@ -68,6 +71,9 @@ export type AppConfig = BaseConfig &
     readonly BILLING_STRIPE_TEAM_PRICE_IDS?: readonly string[] | undefined;
     readonly BILLING_STRIPE_INVOICE_CURSOR_KEY?: string | undefined;
     readonly BILLING_STRIPE_CHECKOUT_PRICE_ID?: string | undefined;
+    readonly BILLING_STRIPE_PORTAL_CONFIGURATION_ID?: string | undefined;
+    readonly BILLING_WEB_ORIGIN?: string | undefined;
+    readonly BILLING_WEB_BILLING_PATH: string;
     readonly BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID?: string | undefined;
     readonly BILLING_STRIPE_TEAM_YEARLY_PRICE_ID?: string | undefined;
     readonly BILLING_STRIPE_CHECKOUT_SUCCESS_URL?: string | undefined;
@@ -202,6 +208,38 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
       .optional(),
     BILLING_STRIPE_TEAM_PRICE_IDS: stripeTeamPrices.optional(),
     BILLING_STRIPE_CHECKOUT_PRICE_ID: stripePriceId.optional(),
+    BILLING_STRIPE_PORTAL_CONFIGURATION_ID: z
+      .string()
+      .regex(/^bpc_[A-Za-z0-9_]{1,250}$/u)
+      .optional(),
+    BILLING_WEB_ORIGIN: z
+      .url({ protocol: /^https?$/u })
+      .transform((value, context) => {
+        const url = new URL(value);
+        const loopback =
+          ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ||
+          url.hostname.endsWith('.localhost');
+        if (
+          (url.protocol !== 'https:' && !loopback) ||
+          url.username ||
+          url.password ||
+          url.pathname !== '/' ||
+          url.search ||
+          url.hash
+        ) {
+          context.addIssue({
+            code: 'custom',
+            message: 'Expected the HTTPS origin of the web app.',
+          });
+          return z.NEVER;
+        }
+        return url.origin;
+      })
+      .optional(),
+    BILLING_WEB_BILLING_PATH: z
+      .string()
+      .regex(/^\/(?!\/)[A-Za-z0-9._~%/?=&-]{0,511}$/u)
+      .default('/organization/billing'),
     BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID: stripePriceId.optional(),
     BILLING_STRIPE_TEAM_YEARLY_PRICE_ID: stripePriceId.optional(),
     BILLING_STRIPE_CHECKOUT_SUCCESS_URL: checkoutReturnUrl.optional(),
@@ -281,7 +319,18 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
       }
     }
     if (
+      config.BILLING_STRIPE_PORTAL_CONFIGURATION_ID !== undefined &&
+      config.BILLING_WEB_ORIGIN === undefined
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['BILLING_WEB_ORIGIN'],
+        message: 'Required for the Billing Portal return URL.',
+      });
+    }
+    if (
       config.BILLING_STRIPE_SETTLEMENT_ENABLED ||
+      config.BILLING_STRIPE_PORTAL_CONFIGURATION_ID ||
       config.BILLING_STRIPE_INVOICE_CURSOR_KEY ||
       config.BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID ||
       config.BILLING_STRIPE_TEAM_YEARLY_PRICE_ID

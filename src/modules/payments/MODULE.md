@@ -98,6 +98,13 @@ binary ignores both tables.
   `GET .../details`, both through the public entries above. Without Stripe settlement, an API
   key and Organization's signed seat count, they answer `503 billing.unavailable`.
 
+- `POST /internal/v1/billing/portal` (`openBillingPortalInternal`) creates a Stripe Billing Portal
+  session for the bound customer with `BILLING_STRIPE_PORTAL_CONFIGURATION_ID`, returning to
+  `BILLING_WEB_ORIGIN` followed by the validated `returnPath` or `BILLING_WEB_BILLING_PATH`;
+  `payment-method-update` opens that flow. Without a binding it answers
+  `409 billing.customer-missing`; without a portal configuration or on a Stripe failure,
+  `503 billing.unavailable`. Nothing is stored or replayed.
+
 ## Events emitted
 
 - `subscription.changed.v1` carries the complete plan, limits and version after an authorized
