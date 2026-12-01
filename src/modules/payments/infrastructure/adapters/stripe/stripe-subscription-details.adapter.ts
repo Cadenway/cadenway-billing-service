@@ -147,6 +147,9 @@ export function createStripeSubscriptionDetailsProvider(
       let price: StripeSubscriptionParts['price'] = null;
       let billingPeriod: StripeSubscriptionParts['billingPeriod'] = null;
       let subscriptionMethod: PaymentMethod | null | undefined;
+      // Without the subscription read, its own default payment method is unknown, so the
+      // customer's default cannot stand in for it.
+      let subscriptionRead = subscriptionId === null;
       if (
         current.status === 'fulfilled' &&
         current.value !== null &&
@@ -165,6 +168,7 @@ export function createStripeSubscriptionDetailsProvider(
         };
         const method = current.value.default_payment_method;
         subscriptionMethod = typeof method === 'string' ? undefined : method;
+        subscriptionRead = true;
       } else if (subscriptionId !== null) {
         partial.push('price', 'billingPeriod');
       }
@@ -214,10 +218,14 @@ export function createStripeSubscriptionDetailsProvider(
             taxIds:
               value.tax_ids?.data.map(({ type, value: taxId }) => ({ type, value: taxId })) ?? [],
           };
-          const fallback = value.invoice_settings?.default_payment_method;
-          const method =
-            subscriptionMethod ?? (typeof fallback === 'string' ? undefined : fallback);
-          paymentMethodPart = method == null ? null : summarize(method);
+          if (subscriptionRead) {
+            const fallback = value.invoice_settings?.default_payment_method;
+            const method =
+              subscriptionMethod ?? (typeof fallback === 'string' ? undefined : fallback);
+            paymentMethodPart = method == null ? null : summarize(method);
+          } else {
+            partial.push('paymentMethod');
+          }
         }
       } else if (customerId !== null) {
         partial.push('paymentMethod', 'billingContact');
