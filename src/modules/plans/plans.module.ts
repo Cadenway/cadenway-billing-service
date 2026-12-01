@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 
+import { ResolveTeamPrice } from './application/use-cases/queries/catalog/resolve-team-price/resolve-team-price.use-case.js';
 import { GetFreePlan } from './application/use-cases/queries/limits/get-free-plan/get-free-plan.use-case.js';
 import { planPriceReaderProvider } from './composition/providers/adapters/catalog/plan-price-reader.provider.js';
 import {
@@ -18,6 +19,6 @@ import { BillingPlansController } from './presentation/http/controllers/catalog/
     listBillingPlansProvider,
     resolveTeamPriceProvider,
   ],
-  exports: [GetFreePlan],
+  exports: [GetFreePlan, ResolveTeamPrice],
 })
 export class PlansModule {}

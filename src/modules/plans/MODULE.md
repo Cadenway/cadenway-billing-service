@@ -8,10 +8,11 @@ measurement of quota consumption; Payments owns the subscriptions.
 
 ## Public entry points
 
-| Entry point                   | Consumers           |
-| ----------------------------- | ------------------- |
-| `plans.module`                | `payments`, `usage` |
-| `public/limits/get-free-plan` | `payments`, `usage` |
+| Entry point                         | Consumers           |
+| ----------------------------------- | ------------------- |
+| `plans.module`                      | `payments`, `usage` |
+| `public/limits/get-free-plan`       | `payments`, `usage` |
+| `public/catalog/resolve-team-price` | `payments`          |
 
 ## Owned tables
 

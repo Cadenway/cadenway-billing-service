@@ -90,7 +90,9 @@ function fixture(
     authority,
     provider,
     settleObservation,
-    useCase: new StartBillingCheckout(work, authority, provider, settleObservation),
+    useCase: new StartBillingCheckout(work, authority, provider, settleObservation, () =>
+      Promise.resolve(request.priceId),
+    ),
   };
 }
 
@@ -107,6 +109,7 @@ describe('StartBillingCheckout', () => {
     expect(authority.prepare).toHaveBeenCalledExactlyOnceWith(
       input.organizationId,
       request.providerKey,
+      request.priceId,
     );
     expect(work.saveRequest).toHaveBeenCalledExactlyOnceWith(
       input.organizationId,
@@ -427,5 +430,25 @@ describe('StartBillingCheckout', () => {
     expect(work.saveRequest).not.toHaveBeenCalled();
     expect(work.complete).not.toHaveBeenCalled();
     expect(provider.create).not.toHaveBeenCalled();
+  });
+
+  it('resolves the requested interval and answers price-unavailable without an active price', async () => {
+    const { work, authority, provider, settleObservation } = fixture();
+    const resolvePrice = vi.fn().mockResolvedValue(null);
+    const useCase = new StartBillingCheckout(
+      work,
+      authority,
+      provider,
+      settleObservation,
+      resolvePrice,
+    );
+
+    await expect(useCase.execute({ ...input, interval: 'month' })).resolves.toEqual({
+      status: 'price-unavailable',
+    });
+    expect(resolvePrice).toHaveBeenCalledExactlyOnceWith('month');
+    expect(authority.prepare).not.toHaveBeenCalled();
+    expect(provider.create).not.toHaveBeenCalled();
+    expect(work.release).toHaveBeenCalledOnce();
   });
 });

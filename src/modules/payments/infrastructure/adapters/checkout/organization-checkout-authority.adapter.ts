@@ -10,7 +10,7 @@ import {
 } from '../../../domain/policies/subscriptions/stripe-subscription.policy.js';
 import { createOrganizationActiveSeatReader } from '../organization/organization-active-seat-reader.adapter.js';
 
-type CheckoutSettings = Pick<CheckoutProviderRequest, 'priceId' | 'successUrl' | 'cancelUrl'> & {
+type CheckoutSettings = Pick<CheckoutProviderRequest, 'successUrl' | 'cancelUrl'> & {
   readonly freeSeatLimit: number;
 };
 
@@ -22,7 +22,7 @@ export function createOrganizationCheckoutAuthority(
 ): CheckoutAuthority {
   const seats = createOrganizationActiveSeatReader(client);
   return {
-    async prepare(organizationId, providerKey): Promise<CheckoutProviderRequest | null> {
+    async prepare(organizationId, providerKey, priceId): Promise<CheckoutProviderRequest | null> {
       assertNoActiveTransaction();
       const entitlement = await readEntitlement(organizationId);
       if (entitlement.plan !== 'free' || entitlement.storageByteLimit > teamStorageByteLimit) {
@@ -37,7 +37,7 @@ export function createOrganizationCheckoutAuthority(
       ) {
         return null;
       }
-      const { priceId, successUrl, cancelUrl } = settings;
+      const { successUrl, cancelUrl } = settings;
       return { organizationId, providerKey, quantity, priceId, successUrl, cancelUrl };
     },
   };

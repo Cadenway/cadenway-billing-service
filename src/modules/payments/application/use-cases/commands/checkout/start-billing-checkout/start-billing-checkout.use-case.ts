@@ -18,6 +18,9 @@ export class StartBillingCheckout {
     private readonly authority: CheckoutAuthority,
     private readonly provider: CheckoutProvider,
     private readonly settleObservation: ReconcileStripeCheckout['recover'],
+    private readonly resolvePrice: (
+      interval: 'month' | 'year' | undefined,
+    ) => Promise<string | null> = () => Promise.resolve(null),
   ) {}
   // #endregion
 
@@ -84,7 +87,15 @@ export class StartBillingCheckout {
         return this.storeResponse(input.organizationId, claim.token, observed);
       }
     } else {
-      const prepared = await this.authority.prepare(input.organizationId, claim.providerKey);
+      // The interval chooses among the allowed Team prices the catalog lists; it is part of the
+      // immutable request, so a retry reuses the stored price instead of resolving it again.
+      const priceId = await this.resolvePrice(input.interval);
+      if (priceId === null) return { status: 'price-unavailable' };
+      const prepared = await this.authority.prepare(
+        input.organizationId,
+        claim.providerKey,
+        priceId,
+      );
       if (prepared !== null) {
         request = {
           ...prepared,

@@ -12,5 +12,8 @@ export interface StartBillingCheckoutInput {
 
   /** Validated requested plan. */
   readonly plan: 'team';
+
+  /** Requested billing interval; absent for the configured Checkout price. */
+  readonly interval?: 'month' | 'year' | undefined;
   // #endregion
 }

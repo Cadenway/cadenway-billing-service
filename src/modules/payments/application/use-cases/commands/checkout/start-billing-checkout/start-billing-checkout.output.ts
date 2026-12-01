@@ -7,5 +7,6 @@ export type StartBillingCheckoutOutput =
         | 'checkout-in-progress'
         | 'request-in-progress'
         | 'key-reused'
+        | 'price-unavailable'
         | 'unavailable';
     };

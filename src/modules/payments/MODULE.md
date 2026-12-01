@@ -59,6 +59,8 @@ Migration `0009_stripe_webhook_inbox.sql` adds the inbox with forced RLS and a d
 index. A worker-only system scope can claim pending rows. Other writes use the resolved tenant.
 Migration `0010_stripe_checkout_customer.sql` adds the customer ID to the immutable Checkout
 request. The value is nullable for earlier reservations and initial purchases.
+Migration `0014_stripe_checkout_interval.sql` adds the nullable requested interval to the
+Checkout reservation; `null` is the configured Checkout price, as for earlier reservations.
 Migration `0013_subscription_records.sql` adds both subscription tables with forced tenant RLS
 and an index of reserved records by lease expiry for the recovery worker. It backfills nothing:
 a Team organization settled before it has no record until its next reconciled Stripe event, and
@@ -69,7 +71,11 @@ binary ignores both tables.
 
 - `POST /internal/v1/billing/checkout` starts hosted Team Checkout for the verified Gateway
   user and organization. Gateway checks the owner's current role before forwarding every call.
-  The service replays the original URL for the same actor and key for 24 hours.
+  The service replays the original URL for the same actor and key for 24 hours. The optional
+  `interval` selects the active Team price of that interval among the prices the plan catalog
+  offers (the configured Checkout price when absent); without one it answers
+  `409 billing.price-unavailable`. The interval is stored with the reservation, so the same key
+  with another interval answers `422 idempotency.key-reused`.
 - `POST /internal/v1/billing/webhooks/stripe` verifies the exact raw bytes after the signed
   global Gateway identity is established. Replies are private and noncacheable. Unsupported
   verified event types receive an empty 204. A supported event receives 204 after committed

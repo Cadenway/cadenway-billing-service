@@ -5,6 +5,7 @@ import { TenantTransactionRunner, type DatabaseSchema } from '@cadenway/nest-com
 import type { FactoryProvider } from '@nestjs/common';
 
 import type { AppConfig } from '../../../../../../config/app-config.js';
+import { ResolveTeamPrice } from '../../../../../plans/public/catalog/resolve-team-price.js';
 import { GetFreePlan } from '../../../../../plans/public/limits/get-free-plan.js';
 import { ReconcileStripeCheckout } from '../../../../application/use-cases/commands/checkout/reconcile-stripe-checkout/reconcile-stripe-checkout.use-case.js';
 import { StartBillingCheckout } from '../../../../application/use-cases/commands/checkout/start-billing-checkout/start-billing-checkout.use-case.js';
@@ -22,6 +23,7 @@ export const startBillingCheckoutProvider: FactoryProvider<StartBillingCheckout 
     GetBillingEntitlement,
     GetFreePlan,
     ReconcileStripeCheckout,
+    ResolveTeamPrice,
   ],
   useFactory: async (
     config: AppConfig,
@@ -29,6 +31,7 @@ export const startBillingCheckoutProvider: FactoryProvider<StartBillingCheckout 
     entitlement: GetBillingEntitlement,
     freePlan: GetFreePlan,
     reconciliation: ReconcileStripeCheckout | null,
+    prices: ResolveTeamPrice,
   ): Promise<StartBillingCheckout | null> => {
     const {
       BILLING_STRIPE_CHECKOUT_PRICE_ID: priceId,
@@ -65,11 +68,12 @@ export const startBillingCheckoutProvider: FactoryProvider<StartBillingCheckout 
       createOrganizationCheckoutAuthority(
         client,
         (organizationId) => entitlement.execute({ organizationId }),
-        { priceId, successUrl, cancelUrl, freeSeatLimit: limits.seats },
+        { successUrl, cancelUrl, freeSeatLimit: limits.seats },
       ),
       createStripeCheckoutProvider(key, config.BILLING_STRIPE_WEBHOOK_MODE === 'live'),
       (organizationId, providerKey, sessionId) =>
         reconciliation.recover(organizationId, providerKey, sessionId),
+      async (interval) => (await prices.execute({ interval }))?.priceId ?? null,
     );
   },
 };

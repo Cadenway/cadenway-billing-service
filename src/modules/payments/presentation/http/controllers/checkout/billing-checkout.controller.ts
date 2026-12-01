@@ -75,6 +75,7 @@ export class BillingCheckoutController {
         actorId: principal.actor.id,
         idempotencyKey: header.data['Idempotency-Key'],
         plan: body.plan,
+        interval: body.interval,
       });
     } catch {
       throw new ProblemException({ status: 503, code: 'billing.unavailable' });
@@ -89,6 +90,7 @@ export class BillingCheckoutController {
       'checkout-in-progress': { status: 409, code: 'billing.checkout-in-progress' },
       'request-in-progress': { status: 409, code: 'idempotency.request-in-progress' },
       'key-reused': { status: 422, code: 'idempotency.key-reused' },
+      'price-unavailable': { status: 409, code: 'billing.price-unavailable' },
       unavailable: { status: 503, code: 'billing.unavailable' },
     } as const;
     throw new ProblemException(problems[result.status]);

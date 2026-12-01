@@ -1,0 +1,2 @@
+ALTER TABLE "stripe_checkout_attempts" ADD COLUMN "checkout_interval" text;--> statement-breakpoint
+ALTER TABLE "stripe_checkout_attempts" ADD CONSTRAINT "stripe_checkout_attempts_interval_check" CHECK ("stripe_checkout_attempts"."checkout_interval" is null or "stripe_checkout_attempts"."checkout_interval" in ('month', 'year'));
