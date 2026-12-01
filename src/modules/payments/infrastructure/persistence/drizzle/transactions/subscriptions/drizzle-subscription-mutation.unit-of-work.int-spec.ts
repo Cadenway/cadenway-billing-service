@@ -451,12 +451,37 @@ describe('subscription mutation reservations on PostgreSQL', () => {
     ]);
   });
 
-  it('drops a spent renewal floor without a Stripe change', async () => {
+  it('keeps the renewal floor while past due, then drops it once the period is right', async () => {
     const organizationId = await atelierNord();
     await inTenant(organizationId, () =>
       tenant.run(async ({ client }) => {
         await client.query(
-          'update subscription_records set renewal_seat_floor = 20 where organization_id = $1',
+          `update subscription_records set renewal_seat_floor = 20, status = 'past-due'
+           where organization_id = $1`,
+          [organizationId],
+        );
+      }),
+    );
+    const readFloor = () =>
+      inTenant(organizationId, () =>
+        tenant.run(async ({ client }) => {
+          const result = await client.query(
+            'select renewal_seat_floor from subscription_records where organization_id = $1',
+            [organizationId],
+          );
+          return result.rows[0];
+        }),
+      );
+    await expect(
+      inTenant(organizationId, () =>
+        work.reserveSystem(organizationId, (state) => decideSeatCoverage(state.record, 25)),
+      ),
+    ).resolves.toEqual({ status: 'unchanged' });
+    await expect(readFloor()).resolves.toEqual({ renewal_seat_floor: '20' });
+    await inTenant(organizationId, () =>
+      tenant.run(async ({ client }) => {
+        await client.query(
+          `update subscription_records set status = 'active' where organization_id = $1`,
           [organizationId],
         );
       }),

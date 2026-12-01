@@ -202,7 +202,15 @@ export class DrizzleSubscriptionMutationUnitOfWork implements SubscriptionMutati
       if (locked.reservation?.reservation_id != null) return { status: 'change-in-progress' };
       const decision = decide(locked.state);
       if (decision.kind !== 'mutate') {
-        if ((locked.state.record.renewalSeatFloor ?? null) !== null) {
+        const { record } = locked.state;
+        // A floor is spent only once an active or trialing Team period was checked and its
+        // renewed quantity is already right; a past-due, unpaid or paused period keeps it until
+        // it can be adjusted.
+        if (
+          (record.renewalSeatFloor ?? null) !== null &&
+          record.plan === 'team' &&
+          (record.status === 'active' || record.status === 'trialing')
+        ) {
           await scope.client.query(
             `update subscription_records set renewal_seat_floor = null, updated_at = clock_timestamp()
              where organization_id = $1`,

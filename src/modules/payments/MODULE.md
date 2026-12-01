@@ -171,7 +171,9 @@ None.
   period after an applied decrease to the greater of the requested quantity and the active seats,
   prorated from its start (raise or credit); raises the quantity to the seats in use, prorated
   from the start of the period (`seats-increased`); and moves a pending decrease's renewal phase
-  to the greater of the request and the seats in use (`seat-decrease-adjusted`).
+  to the greater of the request and the seats in use (`seat-decrease-adjusted`). The renewal floor
+  is kept while the period is past due, unpaid or paused, and dropped only once an active or
+  trialing period was checked.
 - On Team the seat limit is the billed quantity with the Free seats as floor until
   `BILLING_SEAT_DECREASE_ENABLED`, then the quantity itself; a lower Team limit is published only
   with that flag.
