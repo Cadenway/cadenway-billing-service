@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { PlansModule } from '../plans/plans.module.js';
 import { ScheduleBillingPlanChange } from './application/use-cases/commands/subscriptions/schedule-billing-plan-change/schedule-billing-plan-change.use-case.js';
 import { GetBillingEntitlement } from './application/use-cases/queries/subscriptions/get-billing-entitlement/get-billing-entitlement.use-case.js';
+import { GetSubscriptionSummary } from './application/use-cases/queries/subscriptions/get-subscription-summary/get-subscription-summary.use-case.js';
 import { ReadSubscriptionDetails } from './application/use-cases/queries/subscriptions/read-subscription-details/read-subscription-details.use-case.js';
 import {
   activeSeatReaderProvider,
@@ -17,7 +18,10 @@ import { listBillingInvoicesProvider } from './composition/providers/use-cases/i
 import { admitStripeWebhookProvider } from './composition/providers/use-cases/subscriptions/admit-stripe-webhook.provider.js';
 import { getBillingEntitlementProvider } from './composition/providers/use-cases/subscriptions/get-billing-entitlement.provider.js';
 import { openBillingPortalProvider } from './composition/providers/use-cases/portal/open-billing-portal.provider.js';
-import { readSubscriptionDetailsProvider } from './composition/providers/use-cases/subscriptions/read-subscription-details.provider.js';
+import {
+  getSubscriptionSummaryProvider,
+  readSubscriptionDetailsProvider,
+} from './composition/providers/use-cases/subscriptions/read-subscription-details.provider.js';
 import { reconcileStripeSubscriptionProvider } from './composition/providers/use-cases/subscriptions/reconcile-stripe-subscription.provider.js';
 import {
   cancelBillingPlanChangeProvider,
@@ -54,6 +58,7 @@ import { StripeWebhookController } from './presentation/http/webhooks/stripe/str
     reconcileStripeSubscriptionProvider,
     stripeWebhookInboxWorkerProvider,
     readSubscriptionDetailsProvider,
+    getSubscriptionSummaryProvider,
     subscriptionMutationStoreProvider,
     subscriptionMutationRunnerProvider,
     activeSeatReaderProvider,
@@ -64,6 +69,11 @@ import { StripeWebhookController } from './presentation/http/webhooks/stripe/str
     subscriptionMutationRecoveryWorkerProvider,
     openBillingPortalProvider,
   ],
-  exports: [GetBillingEntitlement, ReadSubscriptionDetails, ScheduleBillingPlanChange],
+  exports: [
+    GetBillingEntitlement,
+    ReadSubscriptionDetails,
+    ScheduleBillingPlanChange,
+    GetSubscriptionSummary,
+  ],
 })
 export class PaymentsModule {}

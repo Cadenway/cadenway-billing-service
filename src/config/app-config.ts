@@ -41,6 +41,8 @@ import { z } from 'zod';
  *   `BILLING_STRIPE_TEAM_PRICE_IDS` gate and configure canonical provider settlement.
  * - `BILLING_STRIPE_FREE_RETURN_ENABLED` allows verified cancellation to restore Free limits.
  * - `BILLING_STRIPE_WEBHOOK_INBOX_ENABLED` admits eligible deliveries before settlement.
+ * - `BILLING_SALES_REQUESTS_ENABLED` accepts Enterprise sales requests and lists their event as
+ *   restricted; `IDENTITY_SERVICE_URL` locates the verified address of the requester.
  * - `BILLING_SEAT_DECREASE_ENABLED` allows scheduled seat decreases and Team seat limits equal to
  *   the billed quantity, below the Free seats; enable it once Organization applies a lower Team
  *   seat limit under its seat admission lock.
@@ -67,6 +69,8 @@ export type AppConfig = BaseConfig &
     readonly BILLING_STRIPE_FREE_RETURN_ENABLED: boolean;
     readonly BILLING_STRIPE_WEBHOOK_INBOX_ENABLED: boolean;
     readonly BILLING_SEAT_DECREASE_ENABLED: boolean;
+    readonly BILLING_SALES_REQUESTS_ENABLED: boolean;
+    readonly IDENTITY_SERVICE_URL?: string | undefined;
     readonly BILLING_STRIPE_API_KEY?: string | undefined;
     readonly BILLING_STRIPE_TEAM_PRICE_IDS?: readonly string[] | undefined;
     readonly BILLING_STRIPE_INVOICE_CURSOR_KEY?: string | undefined;
@@ -84,7 +88,7 @@ export type AppConfig = BaseConfig &
   };
 
 /** Parses a source origin without accepting credentials or a service-specific path. */
-function sourceOrigin(service: 'Organization' | 'Storage'): z.ZodType<string> {
+function sourceOrigin(service: 'Organization' | 'Storage' | 'Identity'): z.ZodType<string> {
   return z
     .url({ protocol: /^https?$/u, error: `Expected the http:// or https:// origin of ${service}.` })
     .transform((value, context) => {
@@ -202,6 +206,11 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),
+    BILLING_SALES_REQUESTS_ENABLED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
+    IDENTITY_SERVICE_URL: sourceOrigin('Identity').optional(),
     BILLING_STRIPE_API_KEY: z
       .string()
       .regex(/^(?:sk|rk)_(?:test|live)_[A-Za-z0-9_]{1,255}$/u)
@@ -267,6 +276,24 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
         path: ['BILLING_STRIPE_FREE_RETURN_ENABLED'],
         message: 'Stripe settlement is required to restore the Free allowance after cancellation.',
       });
+    }
+    if (config.BILLING_SALES_REQUESTS_ENABLED) {
+      for (const key of ['IDENTITY_SERVICE_URL', 'INTERNAL_TOKEN_PRIVATE_JWK'] as const) {
+        if (config[key] === undefined) {
+          context.addIssue({
+            code: 'custom',
+            path: [key],
+            message: 'Required for sales requests.',
+          });
+        }
+      }
+      if (!config.BILLING_USAGE_ENABLED) {
+        context.addIssue({
+          code: 'custom',
+          path: ['BILLING_SALES_REQUESTS_ENABLED'],
+          message: 'Sales requests report the measured seats in use: enable Billing usage.',
+        });
+      }
     }
     if (config.BILLING_SEAT_DECREASE_ENABLED && !config.BILLING_STRIPE_SETTLEMENT_ENABLED) {
       context.addIssue({

@@ -8,7 +8,10 @@ memberships and Storage owns attachments.
 
 ## Public entry points
 
-None.
+| Entry point                       | Consumers |
+| --------------------------------- | --------- |
+| `usage.module`                    | `sales`   |
+| `public/usage/get-measured-usage` | `sales`   |
 
 ## Owned tables
 

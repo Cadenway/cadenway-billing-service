@@ -6,12 +6,13 @@ Authenticates Stripe payment deliveries. Stripe owns hosted checkout and card da
 
 ## Public entry points
 
-| Entry point                                         | Consumers |
-| --------------------------------------------------- | --------- |
-| `payments.module`                                   | `usage`   |
-| `public/subscriptions/get-billing-entitlement`      | `usage`   |
-| `public/subscriptions/read-subscription-details`    | `usage`   |
-| `public/subscriptions/schedule-billing-plan-change` | `usage`   |
+| Entry point                                         | Consumers        |
+| --------------------------------------------------- | ---------------- |
+| `payments.module`                                   | `usage`, `sales` |
+| `public/subscriptions/get-billing-entitlement`      | `usage`          |
+| `public/subscriptions/read-subscription-details`    | `usage`          |
+| `public/subscriptions/schedule-billing-plan-change` | `usage`          |
+| `public/subscriptions/get-subscription-summary`     | `sales`          |
 
 ## Owned tables
 

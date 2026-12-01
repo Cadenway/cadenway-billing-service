@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 
+import { GetMeasuredUsage } from './application/use-cases/queries/usage/get-measured-usage/get-measured-usage.use-case.js';
 import { PaymentsModule } from '../payments/payments.module.js';
 import { usageObservationProviders } from './composition/providers/adapters/messaging/usage-observation.provider.js';
 import { usageRebuildProvider } from './composition/providers/adapters/rebuild/usage-rebuild.provider.js';
@@ -9,6 +10,7 @@ import {
   getBillingSubscriptionDetailsProvider,
   scheduleReturnToFreeProvider,
 } from './composition/providers/use-cases/subscription/subscription-details.provider.js';
+import { getMeasuredUsageProvider } from './composition/providers/use-cases/usage/get-measured-usage.provider.js';
 import { BillingSubscriptionDetailsController } from './presentation/http/controllers/subscription/billing-subscription-details.controller.js';
 import { BillingSubscriptionController } from './presentation/http/controllers/subscription/billing-subscription.controller.js';
 
@@ -21,8 +23,10 @@ import { BillingSubscriptionController } from './presentation/http/controllers/s
     getBillingSubscriptionProvider,
     getBillingSubscriptionDetailsProvider,
     scheduleReturnToFreeProvider,
+    getMeasuredUsageProvider,
     ...usageObservationProviders,
     usageRebuildProvider,
   ],
+  exports: [GetMeasuredUsage],
 })
 export class UsageModule {}

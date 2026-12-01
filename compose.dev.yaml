@@ -131,6 +131,7 @@ configs:
               publish: {
                 allow: [
                   "evt.subscription.>", "evt.quota.>", "evt.invoice.>",
+                  "restricted.sales-request.submitted.v1", "$$JS.API.STREAM.INFO.EVENTS_RESTRICTED",
                   "rebuild.*.subscription", "rebuild.*.quota", "rebuild.*.invoice",
                   "$$JS.API.INFO", "$$JS.API.STREAM.NAMES", "$$JS.API.STREAM.INFO.EVENTS",
                   "$$JS.API.STREAM.INFO.BILLING_REBUILD_ADVISORIES",

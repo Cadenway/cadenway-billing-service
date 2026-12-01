@@ -1,3 +1,4 @@
+import { SALES_REQUEST_SUBMITTED_V1 } from '@cadenway/contracts/events/billing-service';
 import {
   CONFIG,
   ConfigModule,
@@ -26,6 +27,7 @@ import { configureBillingReadCache } from './infrastructure/http/billing-read-ca
 import { PaymentsModule } from './modules/payments/payments.module.js';
 import { PlansModule } from './modules/plans/plans.module.js';
 import { PlatformModule } from './modules/platform/platform.module.js';
+import { SalesModule } from './modules/sales/sales.module.js';
 import { UsageModule } from './modules/usage/usage.module.js';
 
 /**
@@ -85,6 +87,7 @@ import { UsageModule } from './modules/usage/usage.module.js';
         password: config.NATS_PASSWORD,
         manageStreams: false,
         deadLetterWorker: false,
+        restrictedEvents: config.BILLING_SALES_REQUESTS_ENABLED ? [SALES_REQUEST_SUBMITTED_V1] : [],
       }),
     }),
     OutboxModule.forRoot(),
@@ -99,6 +102,7 @@ import { UsageModule } from './modules/usage/usage.module.js';
     PaymentsModule,
     PlansModule,
     UsageModule,
+    SalesModule,
   ],
 })
 export class AppModule {}

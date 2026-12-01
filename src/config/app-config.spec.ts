@@ -36,6 +36,7 @@ describe('appConfigSchema', () => {
       BILLING_STRIPE_FREE_RETURN_ENABLED: false,
       BILLING_STRIPE_WEBHOOK_INBOX_ENABLED: false,
       BILLING_SEAT_DECREASE_ENABLED: false,
+      BILLING_SALES_REQUESTS_ENABLED: false,
       BILLING_WEB_BILLING_PATH: '/organization/billing',
       INTERNAL_TOKEN_AUDIENCE: 'billing-service',
       INTERNAL_TOKEN_TRUSTED_ISSUERS: {
