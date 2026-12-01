@@ -114,13 +114,12 @@ describe('sales requests on PostgreSQL', () => {
   it('records one request with its restricted event and answers repeats for 7 days', async () => {
     const organizationId = randomUUID();
     const first = key(organizationId, 'sales-1');
-    await expect(inTenant(organizationId, () => work.begin(first))).resolves.toEqual({
-      status: 'open',
-    });
+    const opened = await inTenant(organizationId, () => work.begin(first));
+    if (opened.status !== 'open') throw new Error('Expected an open key.');
     await expect(inTenant(organizationId, () => work.begin(first))).resolves.toEqual({
       status: 'in-progress',
     });
-    const receipt = await inTenant(organizationId, () => work.record(first, record));
+    const receipt = await inTenant(organizationId, () => work.record(first, opened.lease, record));
 
     await expect(inTenant(organizationId, () => work.begin(first))).resolves.toEqual({
       status: 'replay',
@@ -156,12 +155,50 @@ describe('sales requests on PostgreSQL', () => {
     ]);
   });
 
+  it('refuses a stale caller whose lease expired and a retry took over', async () => {
+    const organizationId = randomUUID();
+    const request = key(organizationId, 'sales-stale');
+    const stale = await inTenant(organizationId, () => work.begin(request));
+    if (stale.status !== 'open') throw new Error('Expected an open key.');
+    await inTenant(organizationId, () =>
+      tenant.run(async ({ client }) => {
+        await client.query(
+          `update sales_request_keys set lease_expires_at = clock_timestamp() - interval '1 second'
+           where organization_id = $1`,
+          [organizationId],
+        );
+      }),
+    );
+    await expect(
+      inTenant(organizationId, () => work.record(request, stale.lease, record)),
+    ).rejects.toThrow();
+
+    const retry = await inTenant(organizationId, () => work.begin(request));
+    if (retry.status !== 'open') throw new Error('Expected the retry to hold the key.');
+    expect(retry.lease).not.toBe(stale.lease);
+    await inTenant(organizationId, () => work.release(request, stale.lease));
+    await expect(
+      inTenant(organizationId, () =>
+        work.refuse(request, stale.lease, { status: 'contact-email-required' }),
+      ),
+    ).rejects.toThrow();
+    await expect(inTenant(organizationId, () => work.begin(request))).resolves.toEqual({
+      status: 'in-progress',
+    });
+    const receipt = await inTenant(organizationId, () => work.record(request, retry.lease, record));
+    await expect(inTenant(organizationId, () => work.begin(request))).resolves.toEqual({
+      status: 'replay',
+      result: { status: 'accepted', receipt },
+    });
+  });
+
   it('publishes a sent request even behind a full batch of unsent ones', async () => {
     const submit = async (): Promise<string> => {
       const organizationId = randomUUID();
       const request = key(organizationId, 'sales-batch');
-      await inTenant(organizationId, () => work.begin(request));
-      await inTenant(organizationId, () => work.record(request, record));
+      const opened = await inTenant(organizationId, () => work.begin(request));
+      if (opened.status !== 'open') throw new Error('Expected an open key.');
+      await inTenant(organizationId, () => work.record(request, opened.lease, record));
       return organizationId;
     };
     await submit();
@@ -196,8 +233,11 @@ describe('sales requests on PostgreSQL', () => {
   it('erases the message and addresses 30 days after publication, never before', async () => {
     const organizationId = randomUUID();
     const request = key(organizationId, 'sales-erase');
-    await inTenant(organizationId, () => work.begin(request));
-    const receipt = await inTenant(organizationId, () => work.record(request, record));
+    const opened = await inTenant(organizationId, () => work.begin(request));
+    if (opened.status !== 'open') throw new Error('Expected an open key.');
+    const receipt = await inTenant(organizationId, () =>
+      work.record(request, opened.lease, record),
+    );
     const retention = new DrizzleSalesRequestRetention(system);
     const asSystem = <T>(run: () => Promise<T>): Promise<T> =>
       runWithOrganizationContext(context(null), run);

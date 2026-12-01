@@ -84,20 +84,23 @@ export class DrizzleSalesRequestUnitOfWork implements SalesRequestUnitOfWork {
         await this.insertKey(scope, key, 'completed', result);
         return { status: 'replay', result };
       }
-      await this.insertKey(scope, key, 'pending', null);
-      return { status: 'open' };
+      const lease = await this.insertKey(scope, key, 'pending', null);
+      if (lease === null) throw new Error('A pending sales request key has no lease.');
+      return { status: 'open', lease };
     });
   }
 
   /** Records the request and its event, or answers a request another key recorded meanwhile. */
   public record(
     key: SalesRequestKey,
-    record: Parameters<SalesRequestUnitOfWork['record']>[1],
+    lease: string,
+    record: Parameters<SalesRequestUnitOfWork['record']>[2],
   ): Promise<SalesRequestReceipt> {
     assertNoActiveTransaction();
     return this.tenant.run(async (scope) => {
       this.assertTenant(scope, key.organizationId);
       await this.lock(scope, key.organizationId);
+      await this.holdLease(scope, key, lease);
       let receipt = await this.recent(scope, key.organizationId);
       if (receipt === null) {
         const generated = await scope.client.query('select uuidv7() as id');
@@ -131,26 +134,51 @@ export class DrizzleSalesRequestUnitOfWork implements SalesRequestUnitOfWork {
     });
   }
 
-  /** Stores a final refusal for the key. */
-  public async refuse(key: SalesRequestKey, result: SalesRequestResult): Promise<void> {
+  /** Stores a final refusal for the key while the lease still holds it. */
+  public async refuse(
+    key: SalesRequestKey,
+    lease: string,
+    result: SalesRequestResult,
+  ): Promise<void> {
     assertNoActiveTransaction();
     await this.tenant.run(async (scope) => {
       this.assertTenant(scope, key.organizationId);
+      await this.holdLease(scope, key, lease);
       await this.completeKey(scope, key, result);
     });
   }
 
-  /** Deletes a held key so that a retry with it starts again. */
-  public async release(key: SalesRequestKey): Promise<void> {
+  /** Deletes the key this lease holds, so that a retry with it starts again. */
+  public async release(key: SalesRequestKey, lease: string): Promise<void> {
     assertNoActiveTransaction();
     await this.tenant.run(async (scope) => {
       this.assertTenant(scope, key.organizationId);
       await scope.client.query(
         `delete from sales_request_keys
-         where organization_id = $1 and actor_id = $2 and key_digest = $3 and status = 'pending'`,
-        [key.organizationId, key.actorId, digest(key.idempotencyKey)],
+         where organization_id = $1 and actor_id = $2 and key_digest = $3 and status = 'pending'
+           and lease_token = $4`,
+        [key.organizationId, key.actorId, digest(key.idempotencyKey), lease],
       );
     });
+  }
+
+  /**
+   * Locks the key and requires the caller's unexpired lease: a stale caller whose lease expired,
+   * or whose key a retry took over, records nothing.
+   */
+  private async holdLease(
+    scope: TransactionScope<DatabaseSchema>,
+    key: SalesRequestKey,
+    lease: string,
+  ): Promise<void> {
+    const held = await scope.client.query(
+      `select 1 from sales_request_keys
+       where organization_id = $1 and actor_id = $2 and key_digest = $3 and status = 'pending'
+         and lease_token = $4 and lease_expires_at > clock_timestamp()
+       limit 1 for update`,
+      [key.organizationId, key.actorId, digest(key.idempotencyKey), lease],
+    );
+    if (held.rows.length !== 1) throw new Error('The sales request lease is no longer held.');
   }
 
   /** Finds the organization's request of the last 7 days. */
@@ -170,18 +198,20 @@ export class DrizzleSalesRequestUnitOfWork implements SalesRequestUnitOfWork {
     return { id: row.id, submittedAt: row.submitted_at.toISOString() };
   }
 
-  /** Inserts the idempotency record of a key. */
+  /** Inserts the idempotency record of a key; a pending key gets a fresh lease token. */
   private async insertKey(
     scope: TransactionScope<DatabaseSchema>,
     key: SalesRequestKey,
     status: 'pending' | 'completed',
     result: SalesRequestResult | null,
-  ): Promise<void> {
-    await scope.client.query(
+  ): Promise<string | null> {
+    const inserted = await scope.client.query(
       `insert into sales_request_keys (organization_id, actor_id, key_digest, body_digest, status,
-         response_status, response_body, lease_expires_at)
+         response_status, response_body, lease_expires_at, lease_token)
        values ($1, $2, $3, $4, $5, $6, $7::jsonb,
-         case when $5 = 'pending' then clock_timestamp() + interval '2 minutes' end)`,
+         case when $5 = 'pending' then clock_timestamp() + interval '2 minutes' end,
+         case when $5 = 'pending' then gen_random_uuid() end)
+       returning lease_token`,
       [
         key.organizationId,
         key.actorId,
@@ -192,6 +222,7 @@ export class DrizzleSalesRequestUnitOfWork implements SalesRequestUnitOfWork {
         result === null ? null : JSON.stringify(result),
       ],
     );
+    return z.object({ lease_token: z.uuid().nullable() }).parse(inserted.rows[0]).lease_token;
   }
 
   /** Stores the final answer of a key. */

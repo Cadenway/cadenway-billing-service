@@ -38,20 +38,21 @@ export class SubmitSalesRequest {
     const started = await this.work.begin(key);
     if (started.status === 'replay') return started.result;
     if (started.status !== 'open') return { status: started.status };
+    const { lease } = started;
 
     try {
       const requesterEmail = await this.emails.read(input.actorId);
       if (requesterEmail === null && input.contactEmail === undefined) {
         const refused: SalesRequestResult = { status: 'contact-email-required' };
-        await this.work.refuse(key, refused);
+        await this.work.refuse(key, lease, refused);
         return refused;
       }
       const billing = await this.billing.read(input.organizationId);
       if (billing === null) {
-        await this.work.release(key);
+        await this.work.release(key, lease);
         return { status: 'unavailable' };
       }
-      const receipt = await this.work.record(key, {
+      const receipt = await this.work.record(key, lease, {
         plan: input.plan,
         teamSize: input.teamSize ?? null,
         message: input.message ?? null,
@@ -61,7 +62,7 @@ export class SubmitSalesRequest {
       });
       return { status: 'accepted', receipt };
     } catch {
-      await this.work.release(key).catch(() => undefined);
+      await this.work.release(key, lease).catch(() => undefined);
       return { status: 'unavailable' };
     }
   }

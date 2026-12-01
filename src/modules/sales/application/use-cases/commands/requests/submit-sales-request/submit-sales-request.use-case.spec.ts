@@ -33,7 +33,7 @@ const billing: OrganizationBillingReader = {
 
 describe('SubmitSalesRequest', () => {
   it('records the one-click request of Camille Martin with her verified address', async () => {
-    const work = store({ status: 'open' });
+    const work = store({ status: 'open', lease: 'lease-1' });
     const emails: VerifiedEmailReader = {
       read: vi.fn().mockResolvedValue('camille.martin@ateliernord.fr'),
     };
@@ -44,6 +44,7 @@ describe('SubmitSalesRequest', () => {
     });
     expect(work.record).toHaveBeenCalledWith(
       expect.objectContaining({ idempotencyKey: 'sales-1' }),
+      'lease-1',
       {
         plan: 'enterprise',
         teamSize: null,
@@ -69,17 +70,17 @@ describe('SubmitSalesRequest', () => {
   });
 
   it('requires a contact address when the account has no verified one', async () => {
-    const work = store({ status: 'open' });
+    const work = store({ status: 'open', lease: 'lease-1' });
     const emails: VerifiedEmailReader = { read: vi.fn().mockResolvedValue(null) };
 
     await expect(new SubmitSalesRequest(work, emails, billing).execute(input)).resolves.toEqual({
       status: 'contact-email-required',
     });
-    expect(work.refuse).toHaveBeenCalledWith(expect.anything(), {
+    expect(work.refuse).toHaveBeenCalledWith(expect.anything(), 'lease-1', {
       status: 'contact-email-required',
     });
     await expect(
-      new SubmitSalesRequest(store({ status: 'open' }), emails, billing).execute({
+      new SubmitSalesRequest(store({ status: 'open', lease: 'lease-1' }), emails, billing).execute({
         ...input,
         contactEmail: 'compta@ateliernord.fr',
       }),
@@ -87,13 +88,13 @@ describe('SubmitSalesRequest', () => {
   });
 
   it('releases the key when Identity cannot answer', async () => {
-    const work = store({ status: 'open' });
+    const work = store({ status: 'open', lease: 'lease-1' });
     const emails: VerifiedEmailReader = { read: vi.fn().mockRejectedValue(new Error('down')) };
 
     await expect(new SubmitSalesRequest(work, emails, billing).execute(input)).resolves.toEqual({
       status: 'unavailable',
     });
-    expect(work.release).toHaveBeenCalledOnce();
+    expect(work.release).toHaveBeenCalledWith(expect.anything(), 'lease-1');
     expect(work.record).not.toHaveBeenCalled();
   });
 });

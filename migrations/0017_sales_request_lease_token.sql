@@ -1,0 +1,1 @@
+ALTER TABLE "sales_request_keys" ADD COLUMN "lease_token" uuid;

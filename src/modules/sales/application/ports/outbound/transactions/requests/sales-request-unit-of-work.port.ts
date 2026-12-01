@@ -15,22 +15,28 @@ export interface SalesRequestUnitOfWork {
     key: SalesRequestKey,
   ) => Promise<
     | { readonly status: 'replay'; readonly result: SalesRequestResult }
-    | { readonly status: 'key-reused' | 'in-progress' | 'open' }
+    | { readonly status: 'key-reused' | 'in-progress' }
+    | { readonly status: 'open'; readonly lease: string }
   >;
 
   /**
    * Checks the 7-day rule again under the organization's lock, then records the request, its
-   * restricted outbox event and the answer for the key in one transaction.
+   * restricted outbox event and the answer for the key in one transaction, only while lease`n   * still holds the key unexpired; otherwise it throws and records nothing.
    */
   readonly record: (
     key: SalesRequestKey,
+    lease: string,
     record: SalesRequestRecord,
   ) => Promise<SalesRequestReceipt>;
 
-  /** Stores a final refusal for the key. */
-  readonly refuse: (key: SalesRequestKey, result: SalesRequestResult) => Promise<void>;
+  /** Stores a final refusal for the key while lease still holds it. */
+  readonly refuse: (
+    key: SalesRequestKey,
+    lease: string,
+    result: SalesRequestResult,
+  ) => Promise<void>;
 
   /** Releases a held key after an unavailable dependency, so a retry starts again. */
-  readonly release: (key: SalesRequestKey) => Promise<void>;
+  readonly release: (key: SalesRequestKey, lease: string) => Promise<void>;
   // #endregion
 }

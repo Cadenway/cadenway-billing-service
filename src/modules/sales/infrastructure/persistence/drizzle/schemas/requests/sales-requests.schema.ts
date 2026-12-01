@@ -92,6 +92,7 @@ export const salesRequestKeys = pgTable(
     responseStatus: integer('response_status'),
     responseBody: jsonb('response_body'),
     leaseExpiresAt: timestamp('lease_expires_at', { withTimezone: true }),
+    leaseToken: uuid('lease_token'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [

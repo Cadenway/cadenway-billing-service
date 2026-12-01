@@ -15,8 +15,11 @@ None. Only the root module imports this one.
   requester addresses, current plan, billed seats, seats in use, the id of its event, when it
   was submitted, published and erased.
 - `sales_request_keys` holds the idempotency record of each owner key: body digest, a two-minute
-  lease while the request runs, and the answer replayed for 24 hours.
+  lease with its token while the request runs, and the answer replayed for 24 hours. Recording,
+  refusing or releasing requires the caller's unexpired lease token, so a stale caller whose key a
+  retry took over records nothing.
 
+Migration `0017_sales_request_lease_token.sql` adds the nullable lease token.
 Migration `0015_sales_requests.sql` creates both tables with forced tenant RLS; system
 transactions may read and update `sales_requests` for the erasure. Rollback: the previous binary
 ignores both tables.
