@@ -3,7 +3,6 @@ import type { StripeSubscriptionReconciliation } from '../../../../../domain/val
 import type { StripeBindingSnapshot } from '../../../../models/subscriptions/stripe-binding-snapshot.model.js';
 import type { StripeBindingReader } from '../../../../ports/outbound/persistence/subscriptions/stripe-binding-reader.port.js';
 import type { StripeSubscriptionProvider } from '../../../../ports/outbound/providers/subscriptions/stripe-subscription-provider.port.js';
-import type { SubscriptionMutationProvider } from '../../../../ports/outbound/providers/subscriptions/subscription-mutation-provider.port.js';
 import type { StripeReconciliationUnitOfWork } from '../../../../ports/outbound/transactions/subscriptions/stripe-reconciliation-unit-of-work.port.js';
 import type { ReconcileStripeSubscriptionInput } from './reconcile-stripe-subscription.input.js';
 import type { ReconcileStripeSubscriptionOutput } from './reconcile-stripe-subscription.output.js';
@@ -29,7 +28,6 @@ export class ReconcileStripeSubscription {
     private readonly provider: StripeSubscriptionProvider,
     private readonly work: StripeReconciliationUnitOfWork,
     private readonly settings: StripeSubscriptionReconciliation['settings'],
-    private readonly observe?: SubscriptionMutationProvider['observe'],
   ) {}
   // #endregion
 
@@ -51,12 +49,8 @@ export class ReconcileStripeSubscription {
       return { status: committed ? 'duplicate' : 'retry' };
     }
     const subscription = await this.provider.retrieve(snapshot.binding.subscriptionId);
-    // The record keeps the price, period and schedule this read shows; without it, retry later.
-    const observed =
-      this.observe === undefined
-        ? undefined
-        : await this.observe(snapshot.binding.subscriptionId).catch(() => null);
-    if (observed === null) return { status: 'retry' };
+    // The record keeps the price, period and schedule this same read shows.
+    const observed = subscription.observed;
 
     return this.work.run(input.organizationId, async (transaction) => {
       const current = await transaction.lockBinding();

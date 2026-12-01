@@ -73,7 +73,10 @@ export const startBillingCheckoutProvider: FactoryProvider<StartBillingCheckout 
       createStripeCheckoutProvider(key, config.BILLING_STRIPE_WEBHOOK_MODE === 'live'),
       (organizationId, providerKey, sessionId) =>
         reconciliation.recover(organizationId, providerKey, sessionId),
-      async (interval) => (await prices.execute({ interval }))?.priceId ?? null,
+      // Without an interval Checkout keeps the configured Checkout price, read by Stripe itself
+      // when the session is created; a named interval is resolved among the offered prices.
+      async (interval) =>
+        interval === undefined ? priceId : ((await prices.execute({ interval }))?.priceId ?? null),
     );
   },
 };

@@ -6,7 +6,7 @@ import { createStripeSubscriptionProvider } from './stripe-subscription-provider
 
 const sdk = vi.hoisted(() => ({
   configure: vi.fn<(options: unknown) => void>(),
-  retrieve: vi.fn<(id: string) => Promise<unknown>>(),
+  retrieve: vi.fn<(id: string, params?: unknown) => Promise<unknown>>(),
 }));
 
 vi.mock('stripe', () => ({
@@ -75,7 +75,9 @@ describe('Stripe subscription provider', () => {
       maxNetworkRetries: 0,
       telemetry: false,
     });
-    expect(sdk.retrieve).toHaveBeenCalledExactlyOnceWith(subscriptionId);
+    expect(sdk.retrieve).toHaveBeenCalledExactlyOnceWith(subscriptionId, {
+      expand: ['schedule'],
+    });
   });
 
   it('retains the expanded customer and same-mode price only as normalized identifiers', async () => {

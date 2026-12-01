@@ -231,6 +231,28 @@ export function createStripeSubscriptionMutationProvider(
   };
 }
 
+/**
+ * Maps a subscription read with its expanded schedule to the observation the subscription record
+ * keeps; `null` when the response is not a subscription of this mode or its schedule is not
+ * expanded.
+ */
+export function readObservedSubscription(
+  response: unknown,
+  subscriptionId: string,
+  liveMode: boolean,
+): ObservedSubscription | null {
+  const decoded = subscription.safeParse(response);
+  if (
+    !decoded.success ||
+    decoded.data.id !== subscriptionId ||
+    decoded.data.livemode !== liveMode ||
+    typeof decoded.data.schedule === 'string'
+  ) {
+    return null;
+  }
+  return toObserved(decoded.data);
+}
+
 /** Reads the single licensed seat item of a subscription. */
 function singleItem(items: { readonly has_more: boolean; readonly data: readonly unknown[] }) {
   if (items.has_more || items.data.length !== 1) throw new RefusedRequest();

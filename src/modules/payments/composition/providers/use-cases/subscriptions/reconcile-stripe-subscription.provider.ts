@@ -7,7 +7,6 @@ import type { AppConfig } from '../../../../../../config/app-config.js';
 import { GetFreePlan } from '../../../../../plans/public/limits/get-free-plan.js';
 import { ReconcileStripeSubscription } from '../../../../application/use-cases/commands/subscriptions/reconcile-stripe-subscription/reconcile-stripe-subscription.use-case.js';
 import { createStripeSubscriptionProvider } from '../../../../infrastructure/adapters/stripe/stripe-subscription-provider.adapter.js';
-import { createStripeSubscriptionMutationProvider } from '../../../../infrastructure/adapters/stripe/stripe-subscription-mutation.adapter.js';
 import { StripeEntitlementOutbox } from '../../../../infrastructure/messaging/outbox/subscriptions/stripe-entitlement-outbox.adapter.js';
 import { SubscriptionRecordOutbox } from '../../../../infrastructure/messaging/outbox/subscriptions/subscription-record-outbox.adapter.js';
 import { DrizzleStripeBindingReader } from '../../../../infrastructure/persistence/drizzle/repositories/subscriptions/drizzle-stripe-binding.repository.js';
@@ -55,7 +54,6 @@ export const reconcileStripeSubscriptionProvider: FactoryProvider<ReconcileStrip
           freeReturnEnabled,
           teamSeatFloor: decreases ? 1 : seats,
         },
-        createStripeSubscriptionMutationProvider(key, liveMode).observe,
       );
     },
   };

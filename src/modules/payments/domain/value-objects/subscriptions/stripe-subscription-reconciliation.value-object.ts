@@ -1,3 +1,5 @@
+import type { ObservedSubscription } from './observed-subscription.value-object.js';
+
 /** Evidence for deriving an entitlement from the current Stripe subscription. */
 export interface StripeSubscriptionReconciliation {
   // #region Properties
@@ -30,6 +32,8 @@ export interface StripeSubscriptionReconciliation {
     readonly collectionPaused: boolean;
     readonly hasMoreItems: boolean;
     readonly items: readonly { readonly priceId: string; readonly quantity: number | null }[];
+    /** The same read with price, period and schedule, for the subscription record. */
+    readonly observed?: ObservedSubscription | undefined;
   };
   // #endregion
 }
