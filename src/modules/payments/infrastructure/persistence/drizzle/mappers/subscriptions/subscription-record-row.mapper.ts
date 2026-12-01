@@ -70,7 +70,7 @@ export function toSubscriptionRecord(
   };
 }
 
-/** Parameters `$2` to `$16` of a record write, in column order. */
+/** Parameters `$2` to `$17` of a record write, in column order. */
 export function recordParameters(record: SubscriptionRecord): readonly unknown[] {
   return [
     record.version,
