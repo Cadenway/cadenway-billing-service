@@ -42,8 +42,8 @@ export const subscriptionMutationRecoveryWorkerProvider: FactoryProvider<Subscri
         backfill === null
           ? undefined
           : {
-              findMissing: (limit) =>
-                runStripeBillingScope(null, () => backfill.findMissing(limit)),
+              findMissing: (after, limit) =>
+                runStripeBillingScope(null, () => backfill.findMissing(after, limit)),
               ensure: (organizationId) =>
                 runStripeBillingScope(organizationId, () => backfill.ensure(organizationId)),
             },

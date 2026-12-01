@@ -37,7 +37,7 @@ export class DrizzleSubscriptionRecordBackfill implements SubscriptionRecordBack
 
   // #region Methods
   /** Uses the snapshot, binding and record tables in one bounded system read. */
-  public findMissing(limit: number): Promise<readonly string[]> {
+  public findMissing(after: string | null, limit: number): Promise<readonly string[]> {
     assertNoActiveTransaction();
     return this.system.run(
       async (scope) => {
@@ -47,9 +47,10 @@ export class DrizzleSubscriptionRecordBackfill implements SubscriptionRecordBack
            join stripe_bindings b on b.organization_id = s.organization_id
            left join subscription_records r on r.organization_id = s.organization_id
            where s.plan = 'team' and r.organization_id is null
+             and ($1::uuid is null or s.organization_id > $1::uuid)
            order by s.organization_id
-           limit $1`,
-          [limit],
+           limit $2`,
+          [after, limit],
         );
         return z
           .array(z.object({ organization_id: z.uuid() }))

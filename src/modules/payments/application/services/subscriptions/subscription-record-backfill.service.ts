@@ -29,8 +29,8 @@ export class SubscriptionRecordBackfill {
   }
 
   /** Lists missing records for the worker; each one is then ensured in its own tenant scope. */
-  public findMissing(limit: number): Promise<readonly string[]> {
-    return this.store.findMissing(limit);
+  public findMissing(after: string | null, limit: number): Promise<readonly string[]> {
+    return this.store.findMissing(after, limit);
   }
   // #endregion
 }

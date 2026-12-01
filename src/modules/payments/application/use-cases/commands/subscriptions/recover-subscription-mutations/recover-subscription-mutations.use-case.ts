@@ -14,6 +14,11 @@ const batchSize = 20;
  * previous pass stopped because a created record leaves the batch.
  */
 export class RecoverSubscriptionMutations {
+  // #region Properties
+  /** Last organization of the previous backfill batch, `null` to start from the beginning. */
+  private backfillCursor: string | null = null;
+  // #endregion
+
   // #region Constructor
   /** Binds the reservation store, the mutation protocol and the record backfill. */
   public constructor(
@@ -30,10 +35,13 @@ export class RecoverSubscriptionMutations {
     for (const { organizationId, reservationId } of expired) {
       await this.runner.recover(organizationId, reservationId).catch(() => undefined);
     }
-    const missing = (await this.backfill?.findMissing(batchSize)) ?? [];
+    const missing = (await this.backfill?.findMissing(this.backfillCursor, batchSize)) ?? [];
     for (const organizationId of missing) {
       await this.backfill?.ensure(organizationId).catch(() => false);
     }
+    // The cursor moves past failed organizations, so they never hold back later ones; they are
+    // tried again on the next round through the list.
+    this.backfillCursor = missing.length < batchSize ? null : (missing.at(-1) ?? null);
     return expired.length + missing.length;
   }
   // #endregion

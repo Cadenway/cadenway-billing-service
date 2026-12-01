@@ -430,7 +430,7 @@ describe('subscription mutation reservations on PostgreSQL', () => {
       status: 'unavailable',
     });
     await expect(
-      runWithOrganizationContext(context(null), () => backfill.findMissing(1_000)),
+      runWithOrganizationContext(context(null), () => backfill.findMissing(null, 1_000)),
     ).resolves.toContain(organizationId);
 
     const binding = {
@@ -444,7 +444,7 @@ describe('subscription mutation reservations on PostgreSQL', () => {
     await expect(Promise.all([insert(), insert()])).resolves.toEqual([true, true]);
 
     await expect(
-      runWithOrganizationContext(context(null), () => backfill.findMissing(1_000)),
+      runWithOrganizationContext(context(null), () => backfill.findMissing(null, 1_000)),
     ).resolves.not.toContain(organizationId);
     const events = await inTenant(organizationId, () =>
       tenant.run(async ({ client }) => {
