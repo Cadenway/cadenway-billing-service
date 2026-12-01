@@ -4,6 +4,8 @@ import type { FactoryProvider } from '@nestjs/common';
 
 import type { AppConfig } from '../../../../../../config/app-config.js';
 import { GetFreePlan } from '../../../../../plans/public/limits/get-free-plan.js';
+import type { SubscriptionRecordBackfill } from '../../../../application/services/subscriptions/subscription-record-backfill.service.js';
+import { SUBSCRIPTION_RECORD_BACKFILL } from '../../../tokens/subscriptions/subscription-record-backfill.token.js';
 import { GetSubscriptionSummary } from '../../../../application/use-cases/queries/subscriptions/get-subscription-summary/get-subscription-summary.use-case.js';
 import { ReadSubscriptionDetails } from '../../../../application/use-cases/queries/subscriptions/read-subscription-details/read-subscription-details.use-case.js';
 import { createStripeSubscriptionDetailsProvider } from '../../../../infrastructure/adapters/stripe/stripe-subscription-details.adapter.js';
@@ -32,11 +34,12 @@ export const getSubscriptionSummaryProvider: FactoryProvider<GetSubscriptionSumm
 /** Binds the committed record and, with a Stripe key, the live Stripe parts. */
 export const readSubscriptionDetailsProvider: FactoryProvider<ReadSubscriptionDetails> = {
   provide: ReadSubscriptionDetails,
-  inject: [CONFIG, TenantTransactionRunner, GetFreePlan],
+  inject: [CONFIG, TenantTransactionRunner, GetFreePlan, SUBSCRIPTION_RECORD_BACKFILL],
   useFactory: (
     config: AppConfig,
     tenant: TenantTransactionRunner<DatabaseSchema>,
     plans: GetFreePlan,
+    backfill: SubscriptionRecordBackfill | null,
   ): ReadSubscriptionDetails => {
     const free = plans.execute();
     const key = config.BILLING_STRIPE_API_KEY;
@@ -53,6 +56,7 @@ export const readSubscriptionDetailsProvider: FactoryProvider<ReadSubscriptionDe
             key,
             config.BILLING_STRIPE_WEBHOOK_MODE === 'live',
           ),
+      backfill ?? undefined,
     );
   },
 };

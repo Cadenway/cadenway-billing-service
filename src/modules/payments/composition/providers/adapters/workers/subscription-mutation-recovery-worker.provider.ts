@@ -9,6 +9,8 @@ import { runStripeBillingScope } from '../../../../infrastructure/adapters/strip
 import { SubscriptionMutationRecoveryWorker } from '../../../../infrastructure/adapters/workers/subscription-mutation-recovery-worker.adapter.js';
 import { SUBSCRIPTION_MUTATION_RUNNER } from '../../../tokens/subscriptions/subscription-mutation-runner.token.js';
 import { SUBSCRIPTION_MUTATION_STORE } from '../../../tokens/subscriptions/subscription-mutation-store.token.js';
+import { SUBSCRIPTION_RECORD_BACKFILL } from '../../../tokens/subscriptions/subscription-record-backfill.token.js';
+import type { SubscriptionRecordBackfill } from '../../../../application/services/subscriptions/subscription-record-backfill.service.js';
 
 /** Runs the recovery of expired reservations in every replica while mutations are enabled. */
 export const subscriptionMutationRecoveryWorkerProvider: FactoryProvider<SubscriptionMutationRecoveryWorker | null> =
@@ -17,12 +19,14 @@ export const subscriptionMutationRecoveryWorkerProvider: FactoryProvider<Subscri
     inject: [
       SUBSCRIPTION_MUTATION_STORE,
       SUBSCRIPTION_MUTATION_RUNNER,
+      SUBSCRIPTION_RECORD_BACKFILL,
       HttpAdapterHost,
       PinoLogger,
     ],
     useFactory: (
       store: SubscriptionMutationUnitOfWork | null,
       runner: SubscriptionMutationRunner | null,
+      backfill: SubscriptionRecordBackfill | null,
       host: HttpAdapterHost,
       logger: PinoLogger,
     ): SubscriptionMutationRecoveryWorker | null => {
@@ -35,6 +39,14 @@ export const subscriptionMutationRecoveryWorkerProvider: FactoryProvider<Subscri
               runner.recover(organizationId, reservationId),
             ),
         },
+        backfill === null
+          ? undefined
+          : {
+              findMissing: (limit) =>
+                runStripeBillingScope(null, () => backfill.findMissing(limit)),
+              ensure: (organizationId) =>
+                runStripeBillingScope(organizationId, () => backfill.ensure(organizationId)),
+            },
       );
       return new SubscriptionMutationRecoveryWorker(() => recovery.execute(), host, logger);
     },

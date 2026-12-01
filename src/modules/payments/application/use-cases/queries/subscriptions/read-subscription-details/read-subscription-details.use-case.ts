@@ -1,3 +1,4 @@
+import type { SubscriptionRecordBackfill } from '../../../../services/subscriptions/subscription-record-backfill.service.js';
 import type { StripeSubscriptionParts } from '../../../../models/subscriptions/stripe-subscription-parts.model.js';
 import type { SubscriptionRecordReader } from '../../../../ports/outbound/persistence/subscriptions/subscription-record-reader.port.js';
 import type { SubscriptionDetailsProvider } from '../../../../ports/outbound/providers/subscriptions/subscription-details-provider.port.js';
@@ -16,6 +17,7 @@ export class ReadSubscriptionDetails {
   public constructor(
     private readonly records: SubscriptionRecordReader,
     private readonly stripe: SubscriptionDetailsProvider | null,
+    private readonly backfill?: Pick<SubscriptionRecordBackfill, 'ensure'>,
   ) {}
   // #endregion
 
@@ -24,7 +26,15 @@ export class ReadSubscriptionDetails {
   public async execute(
     input: ReadSubscriptionDetailsInput,
   ): Promise<ReadSubscriptionDetailsOutput | null> {
-    const bound = await this.records.read(input.organizationId);
+    let bound = await this.records.read(input.organizationId);
+    // A Team subscription settled before records existed gets its record from Stripe first.
+    if (
+      bound === null &&
+      this.backfill !== undefined &&
+      (await this.backfill.ensure(input.organizationId).catch(() => false))
+    ) {
+      bound = await this.records.read(input.organizationId);
+    }
     if (bound === null) return null;
     const { record, entitlement } = bound.committed;
     const paid = record.status !== 'none' ? record.subscriptionId : null;

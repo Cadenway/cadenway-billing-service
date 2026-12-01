@@ -149,6 +149,34 @@ export function subscribedRecord(
   };
 }
 
+/**
+ * Starts the record of a Team subscription settled before records existed, from a Stripe read
+ * (`reconciled`, Billing system actor). Returns `null` when the read cannot prove the seat item.
+ */
+export function backfilledRecord(
+  empty: SubscriptionRecord,
+  observed: ObservedSubscription,
+): RecordSync | null {
+  const started = subscribedRecord(empty, observed);
+  if (started === null) return null;
+  const renewal = observed.renewalPhaseQuantity;
+  const item = observed.item;
+  return {
+    changes: ['reconciled'],
+    record:
+      renewal === null || item === null || renewal >= item.quantity
+        ? started.record
+        : {
+            ...started.record,
+            scheduledSeatChange: {
+              requestedQuantity: Math.min(renewal, 10_000),
+              quantity: renewal,
+              effectiveAt: item.periodEnd,
+            },
+          },
+  };
+}
+
 /** Compares every member a record version covers. */
 function sameRecord(left: SubscriptionRecord, right: SubscriptionRecord): boolean {
   const time = (value: Date | undefined): number | null => value?.getTime() ?? null;

@@ -12,6 +12,7 @@ import { GetFreePlan } from '../../../../../plans/public/limits/get-free-plan.js
 import type { ActiveSeatReader } from '../../../../application/ports/outbound/providers/subscriptions/active-seat-reader.port.js';
 import type { SubscriptionMutationUnitOfWork } from '../../../../application/ports/outbound/transactions/subscriptions/subscription-mutation-unit-of-work.port.js';
 import { SubscriptionMutationRunner } from '../../../../application/services/subscriptions/subscription-mutation-runner.service.js';
+import type { SubscriptionRecordBackfill } from '../../../../application/services/subscriptions/subscription-record-backfill.service.js';
 import { createOrganizationActiveSeatReader } from '../../../../infrastructure/adapters/organization/organization-active-seat-reader.adapter.js';
 import { createStripeSubscriptionMutationProvider } from '../../../../infrastructure/adapters/stripe/stripe-subscription-mutation.adapter.js';
 import { StripeEntitlementOutbox } from '../../../../infrastructure/messaging/outbox/subscriptions/stripe-entitlement-outbox.adapter.js';
@@ -21,6 +22,7 @@ import { StripeEntitlementOutboxFence } from '../../../../infrastructure/persist
 import { ACTIVE_SEAT_READER } from '../../../tokens/subscriptions/active-seat-reader.token.js';
 import { SUBSCRIPTION_MUTATION_RUNNER } from '../../../tokens/subscriptions/subscription-mutation-runner.token.js';
 import { SUBSCRIPTION_MUTATION_STORE } from '../../../tokens/subscriptions/subscription-mutation-store.token.js';
+import { SUBSCRIPTION_RECORD_BACKFILL } from '../../../tokens/subscriptions/subscription-record-backfill.token.js';
 
 /** Binds the reservations of subscription mutations whenever Stripe settlement is enabled. */
 export const subscriptionMutationStoreProvider: FactoryProvider<SubscriptionMutationUnitOfWork | null> =
@@ -57,10 +59,11 @@ export const subscriptionMutationStoreProvider: FactoryProvider<SubscriptionMuta
 export const subscriptionMutationRunnerProvider: FactoryProvider<SubscriptionMutationRunner | null> =
   {
     provide: SUBSCRIPTION_MUTATION_RUNNER,
-    inject: [CONFIG, SUBSCRIPTION_MUTATION_STORE],
+    inject: [CONFIG, SUBSCRIPTION_MUTATION_STORE, SUBSCRIPTION_RECORD_BACKFILL],
     useFactory: (
       config: AppConfig,
       store: SubscriptionMutationUnitOfWork | null,
+      backfill: SubscriptionRecordBackfill | null,
     ): SubscriptionMutationRunner | null => {
       const key = config.BILLING_STRIPE_API_KEY;
       if (store === null) return null;
@@ -71,6 +74,8 @@ export const subscriptionMutationRunnerProvider: FactoryProvider<SubscriptionMut
           key,
           config.BILLING_STRIPE_WEBHOOK_MODE === 'live',
         ),
+        undefined,
+        backfill ?? undefined,
       );
     },
   };

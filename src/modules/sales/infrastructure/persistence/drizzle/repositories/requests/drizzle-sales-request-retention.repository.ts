@@ -15,24 +15,27 @@ export class DrizzleSalesRequestRetention implements SalesRequestRetention {
   // #endregion
 
   // #region Methods
-  /** Copies the relay's send time, oldest requests first. */
+  /**
+   * Copies the relay's send time, oldest published requests first. Requests whose event is still
+   * unsent are excluded before the batch is limited, so they can never starve later ones.
+   */
   public markPublished(limit: number): Promise<number> {
     return this.system.run(async (scope) => {
       const result = await scope.client.query(
-        `with pending as (
-           select s.id, o.status, o.sent_at, o.id is null as purged
+        `with published as (
+           select s.id, o.sent_at, o.id is null as purged
            from sales_requests s
            left join outbox_events o on o.id = s.event_id
            where s.published_at is null
+             and (o.id is null or (o.status = 'sent' and o.sent_at is not null))
            order by s.submitted_at
            limit $1
            for update of s skip locked
          )
          update sales_requests s
-         set published_at = case when pending.purged then clock_timestamp() else pending.sent_at end
-         from pending
-         where s.id = pending.id
-           and (pending.purged or (pending.status = 'sent' and pending.sent_at is not null))
+         set published_at = case when published.purged then clock_timestamp() else published.sent_at end
+         from published
+         where s.id = published.id
          returning s.id`,
         [limit],
       );

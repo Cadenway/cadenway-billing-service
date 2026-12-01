@@ -1,4 +1,5 @@
 import { resolveMutationOutcome } from '../../../domain/policies/subscriptions/mutation-outcome.policy.js';
+import { syncSubscriptionRecord } from '../../../domain/policies/subscriptions/subscription-record-sync.policy.js';
 import type { MutationDecision } from '../../../domain/value-objects/subscriptions/mutation-decision.value-object.js';
 import type { SubscriptionMutation } from '../../../domain/value-objects/subscriptions/subscription-mutation.value-object.js';
 import type { CommittedSubscription } from '../../models/subscriptions/committed-subscription.model.js';
@@ -14,6 +15,7 @@ import {
   decisionResponse,
   unavailableResponse,
 } from './subscription-mutation-response.service.js';
+import type { SubscriptionRecordBackfill } from './subscription-record-backfill.service.js';
 
 /**
  * Stripe keeps an idempotency key for 24 hours; Billing resends only inside a margin under it and
@@ -40,6 +42,7 @@ export class SubscriptionMutationRunner {
     private readonly work: SubscriptionMutationUnitOfWork,
     private readonly provider: SubscriptionMutationProvider,
     private readonly now: () => Date = () => new Date(),
+    private readonly backfill?: Pick<SubscriptionRecordBackfill, 'ensure'>,
   ) {}
   // #endregion
 
@@ -59,11 +62,22 @@ export class SubscriptionMutationRunner {
 
     const input = await prepare();
     if (input === null) return { status: 'response', response: unavailableResponse };
-    const reservation = await this.work.reserve(
-      request,
-      (state, checkoutPending) => decide(state, checkoutPending, input),
-      (decision, state) => decisionResponse(request.operation, decision, state, seatsInUse(input)),
-    );
+    const reserve = (): Promise<MutationReservation> =>
+      this.work.reserve(
+        request,
+        (state, checkoutPending) => decide(state, checkoutPending, input),
+        (decision, state) =>
+          decisionResponse(request.operation, decision, state, seatsInUse(input)),
+      );
+    let reservation = await reserve();
+    // A Team subscription settled before records existed gets its record from Stripe first.
+    if (
+      reservation.status === 'unavailable' &&
+      this.backfill !== undefined &&
+      (await this.backfill.ensure(request.organizationId).catch(() => false))
+    ) {
+      reservation = await reserve();
+    }
     return this.settle(reservation);
   }
 
@@ -95,6 +109,7 @@ export class SubscriptionMutationRunner {
    */
   private async execute(claim: MutationClaim): Promise<MutationResponse> {
     const withinWindow = this.now().getTime() - claim.createdAt.getTime() < resendWindowMs;
+    let refused = false;
     if (withinWindow) {
       const sent = await this.provider
         .apply({
@@ -103,22 +118,34 @@ export class SubscriptionMutationRunner {
           deadline: claim.leaseExpiresAt,
         })
         .catch(() => 'uncertain' as const);
-      if (sent === 'refused') {
-        await this.work.resolve(claim, unavailableResponse);
-        return unavailableResponse;
-      }
       if (sent === 'uncertain') return unavailableResponse;
+      refused = sent === 'refused';
     }
 
     let observed;
     try {
       observed = await this.provider.observe(claim.mutation.subscriptionId, claim.leaseExpiresAt);
     } catch {
+      // Without a read, a refusal after an earlier successful step stays reserved for recovery,
+      // which resends the same requests (replayed by Stripe) and reads again.
       return unavailableResponse;
     }
-    const outcome = resolveMutationOutcome(claim.state.record, claim.mutation, observed);
+    const outcome = refused
+      ? ({ kind: 'absent' } as const)
+      : resolveMutationOutcome(claim.state.record, claim.mutation, observed);
     if (outcome.kind === 'absent') {
-      if (!withinWindow) await this.work.resolve(claim, unavailableResponse);
+      if (refused || !withinWindow) {
+        // A refusal can follow a successful step (a schedule released or created): commit what
+        // Stripe shows before resolving the request as failed.
+        const sync = syncSubscriptionRecord(
+          claim.state.record,
+          observed,
+          claim.state.entitlement.plan,
+        );
+        await (sync === null
+          ? this.work.resolve(claim, unavailableResponse)
+          : this.work.resolve(claim, unavailableResponse, sync));
+      }
       return unavailableResponse;
     }
     const operation = claim.operation;

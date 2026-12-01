@@ -24,10 +24,12 @@ import type { MutationRequest } from '../../../../../application/models/subscrip
 import { committedResponse } from '../../../../../application/services/subscriptions/subscription-mutation-response.service.js';
 import { decideSeatChange } from '../../../../../domain/policies/subscriptions/subscription-mutation.policy.js';
 import { resolveMutationOutcome } from '../../../../../domain/policies/subscriptions/mutation-outcome.policy.js';
+import { syncSubscriptionRecord } from '../../../../../domain/policies/subscriptions/subscription-record-sync.policy.js';
 import type { ObservedSubscription } from '../../../../../domain/value-objects/subscriptions/observed-subscription.value-object.js';
 import { StripeEntitlementOutbox } from '../../../../messaging/outbox/subscriptions/stripe-entitlement-outbox.adapter.js';
 import { SubscriptionRecordOutbox } from '../../../../messaging/outbox/subscriptions/subscription-record-outbox.adapter.js';
 import { DrizzleSubscriptionMutationUnitOfWork } from './drizzle-subscription-mutation.unit-of-work.js';
+import { DrizzleSubscriptionRecordBackfill } from './drizzle-subscription-record-backfill.transaction.js';
 import { StripeEntitlementOutboxFence } from './stripe-entitlement-outbox-fence.transaction.js';
 
 const project = `cadenway-billing-mutation-test-${String(process.pid)}`;
@@ -343,4 +345,134 @@ describe('subscription mutation reservations on PostgreSQL', () => {
       status: 'claimed',
     });
   });
+
+  it('commits the schedule Stripe released before a refused step, then fails the request', async () => {
+    const organizationId = await atelierNord();
+    await inTenant(organizationId, () =>
+      tenant.run(async ({ client }) => {
+        await client.query(
+          `update subscription_records set schedule_id = 'sub_sched_atelier',
+             scheduled_seat_requested = 20, scheduled_seat_quantity = 20,
+             scheduled_seat_effective_at = $2
+           where organization_id = $1`,
+          [organizationId, renewal],
+        );
+      }),
+    );
+    const request = seats(organizationId, 'seats-27', 27);
+    const reservation = await reserve(request, 27);
+    if (reservation.status !== 'claimed') throw new Error('Expected a claim.');
+    const sync = syncSubscriptionRecord(
+      reservation.claim.state.record,
+      observed(organizationId, 25),
+      'team',
+    );
+    if (sync === null) throw new Error('Expected the released schedule to change the record.');
+    const failure = { kind: 'problem', status: 503, code: 'billing.unavailable' } as const;
+
+    await expect(
+      inTenant(organizationId, () => work.resolve(reservation.claim, failure, sync)),
+    ).resolves.toBe(true);
+    const state = await inTenant(organizationId, () =>
+      tenant.run(async ({ client }) => {
+        const record = await client.query(
+          `select version, schedule_id, scheduled_seat_requested, reservation_id
+           from subscription_records where organization_id = $1`,
+          [organizationId],
+        );
+        const events = await client.query(
+          `select payload from outbox_events
+           where organization_id = $1 and event_name = 'subscription.changed.v2'`,
+          [organizationId],
+        );
+        return { record: record.rows[0], events: events.rows };
+      }),
+    );
+    expect(state.record).toEqual({
+      version: '8',
+      schedule_id: null,
+      scheduled_seat_requested: null,
+      reservation_id: null,
+    });
+    expect(state.events).toMatchObject([
+      { payload: { version: 8, changes: ['seat-decrease-cancelled'], scheduledSeatChange: null } },
+    ]);
+    await expect(inTenant(organizationId, () => work.resume(request))).resolves.toEqual({
+      status: 'replay',
+      response: failure,
+    });
+  });
+
+  it('creates the record of an earlier Team customer once, from the Stripe read', async () => {
+    const organizationId = randomUUID();
+    const suffix = organizationId.replaceAll('-', '');
+    await inTenant(organizationId, () =>
+      tenant.run(async ({ client }) => {
+        await client.query(
+          'insert into stripe_bindings (organization_id, customer_id, subscription_id) values ($1, $2, $3)',
+          [organizationId, `cus_${suffix}`, `sub_${suffix}`],
+        );
+        await client.query(
+          `insert into stripe_subscription_snapshots
+             (organization_id, plan, seats, storage_bytes, version) values ($1, 'team', 25, 100000000000, 3)`,
+          [organizationId],
+        );
+      }),
+    );
+    const system = new SystemTransactionRunner<DatabaseSchema>(application ?? fail());
+    const backfill = new DrizzleSubscriptionRecordBackfill(
+      tenant,
+      system,
+      legacy,
+      new SubscriptionRecordOutbox(validatingWriter),
+    );
+    await expect(reserve(seats(organizationId, 'seats-27', 27, 0), 27)).resolves.toEqual({
+      status: 'unavailable',
+    });
+    await expect(
+      runWithOrganizationContext(context(null), () => backfill.findMissing(1_000)),
+    ).resolves.toContain(organizationId);
+
+    const binding = {
+      revision: 1,
+      binding: { customerId: `cus_${suffix}`, subscriptionId: `sub_${suffix}` },
+    };
+    const insert = () =>
+      inTenant(organizationId, () =>
+        backfill.insertMissing(organizationId, binding, observed(organizationId, 25)),
+      );
+    await expect(Promise.all([insert(), insert()])).resolves.toEqual([true, true]);
+
+    await expect(
+      runWithOrganizationContext(context(null), () => backfill.findMissing(1_000)),
+    ).resolves.not.toContain(organizationId);
+    const events = await inTenant(organizationId, () =>
+      tenant.run(async ({ client }) => {
+        const result = await client.query(
+          `select payload from outbox_events
+           where organization_id = $1 and event_name = 'subscription.changed.v2'`,
+          [organizationId],
+        );
+        return result.rows;
+      }),
+    );
+    expect(events).toMatchObject([
+      {
+        payload: {
+          actor: { type: 'system', id: 'billing-service' },
+          version: 1,
+          changes: ['reconciled'],
+          seatQuantity: 25,
+          entitlementVersion: 3,
+        },
+      },
+    ]);
+    await expect(reserve(seats(organizationId, 'seats-27', 27, 1), 27)).resolves.toMatchObject({
+      status: 'claimed',
+    });
+  });
 });
+
+function fail(): never {
+  throw new Error('The application pool is not open.');
+}

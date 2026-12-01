@@ -156,6 +156,43 @@ describe('sales requests on PostgreSQL', () => {
     ]);
   });
 
+  it('publishes a sent request even behind a full batch of unsent ones', async () => {
+    const submit = async (): Promise<string> => {
+      const organizationId = randomUUID();
+      const request = key(organizationId, 'sales-batch');
+      await inTenant(organizationId, () => work.begin(request));
+      await inTenant(organizationId, () => work.record(request, record));
+      return organizationId;
+    };
+    await submit();
+    await submit();
+    const sent = await submit();
+    await inTenant(sent, () =>
+      tenant.run(async ({ client }) => {
+        await client.query(
+          `update outbox_events set status = 'sent', sent_at = clock_timestamp()
+           where organization_id = $1`,
+          [sent],
+        );
+      }),
+    );
+    const retention = new DrizzleSalesRequestRetention(system);
+
+    await expect(
+      runWithOrganizationContext(context(null), () => retention.markPublished(1)),
+    ).resolves.toBe(1);
+    const published = await inTenant(sent, () =>
+      tenant.run(async ({ client }) => {
+        const result = await client.query(
+          'select published_at is not null as published from sales_requests where organization_id = $1',
+          [sent],
+        );
+        return result.rows;
+      }),
+    );
+    expect(published).toEqual([{ published: true }]);
+  });
+
   it('erases the message and addresses 30 days after publication, never before', async () => {
     const organizationId = randomUUID();
     const request = key(organizationId, 'sales-erase');

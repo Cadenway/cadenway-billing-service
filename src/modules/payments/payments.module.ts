@@ -10,6 +10,7 @@ import {
   subscriptionMutationRunnerProvider,
   subscriptionMutationStoreProvider,
 } from './composition/providers/adapters/subscriptions/subscription-mutation-runner.provider.js';
+import { subscriptionRecordBackfillProvider } from './composition/providers/adapters/subscriptions/subscription-record-backfill.provider.js';
 import { stripeWebhookInboxWorkerProvider } from './composition/providers/adapters/webhooks/stripe-webhook-inbox-worker.provider.js';
 import { subscriptionMutationRecoveryWorkerProvider } from './composition/providers/adapters/workers/subscription-mutation-recovery-worker.provider.js';
 import { reconcileStripeCheckoutProvider } from './composition/providers/use-cases/checkout/reconcile-stripe-checkout.provider.js';
@@ -60,6 +61,7 @@ import { StripeWebhookController } from './presentation/http/webhooks/stripe/str
     readSubscriptionDetailsProvider,
     getSubscriptionSummaryProvider,
     subscriptionMutationStoreProvider,
+    subscriptionRecordBackfillProvider,
     subscriptionMutationRunnerProvider,
     activeSeatReaderProvider,
     updateBillingSeatsProvider,

@@ -16,6 +16,7 @@ import type { MutationRequest } from '../../../../../application/models/subscrip
 import type { MutationReservation } from '../../../../../application/models/subscriptions/mutation-reservation.model.js';
 import type { MutationResponse } from '../../../../../application/models/subscriptions/mutation-response.model.js';
 import type { SubscriptionMutationUnitOfWork } from '../../../../../application/ports/outbound/transactions/subscriptions/subscription-mutation-unit-of-work.port.js';
+import type { RecordSync } from '../../../../../domain/policies/subscriptions/subscription-record-sync.policy.js';
 import { effectiveTeamSeatLimit } from '../../../../../domain/policies/subscriptions/stripe-subscription.policy.js';
 import type { SubscriptionRecordOutbox } from '../../../../messaging/outbox/subscriptions/subscription-record-outbox.adapter.js';
 import { toSubscriptionMutation } from '../../mappers/subscriptions/subscription-mutation.mapper.js';
@@ -256,14 +257,33 @@ export class DrizzleSubscriptionMutationUnitOfWork implements SubscriptionMutati
     });
   }
 
-  /** Resolves the reservation without a change and records the request as failed. */
-  public async resolve(claim: MutationClaim, response: MutationResponse): Promise<boolean> {
+  /** Resolves the reservation, after committing what Stripe showed, and fails the request. */
+  public async resolve(
+    claim: MutationClaim,
+    response: MutationResponse,
+    observed?: RecordSync,
+  ): Promise<boolean> {
     assertNoActiveTransaction();
     return this.tenant.run(async (scope) => {
       const { organizationId } = claim;
       this.assertTenant(scope, organizationId);
       const locked = await lockSubscription(scope, organizationId, this.legacy);
       if (locked === null || !this.holds(locked, claim)) return false;
+      if (observed?.record.version === locked.state.record.version + 1) {
+        // The record write also resolves the reservation.
+        await writeSubscriptionRecord(scope, organizationId, observed.record);
+        await this.outbox.append(
+          scope,
+          organizationId,
+          claim.actorId,
+          { record: observed.record, entitlement: locked.state.entitlement },
+          observed.changes,
+        );
+        if (claim.requestId !== null) {
+          await this.completeRequest(scope, organizationId, claim.requestId, 'failed', response);
+        }
+        return true;
+      }
       await scope.client.query(
         `update subscription_records
          set reservation_id = null, reservation_operation = null, reservation_actor_id = null,

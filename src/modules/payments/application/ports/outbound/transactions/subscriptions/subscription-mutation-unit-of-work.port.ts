@@ -1,3 +1,4 @@
+import type { RecordSync } from '../../../../../domain/policies/subscriptions/subscription-record-sync.policy.js';
 import type { MutationDecision } from '../../../../../domain/value-objects/subscriptions/mutation-decision.value-object.js';
 import type { MutationOutcome } from '../../../../../domain/value-objects/subscriptions/mutation-outcome.value-object.js';
 import type { CommittedSubscription } from '../../../../models/subscriptions/committed-subscription.model.js';
@@ -44,8 +45,16 @@ export interface SubscriptionMutationUnitOfWork {
     respond: (state: CommittedSubscription) => MutationResponse,
   ) => Promise<MutationResponse | null>;
 
-  /** Resolves the reservation without change and records the request as failed. */
-  readonly resolve: (claim: MutationClaim, response: MutationResponse) => Promise<boolean>;
+  /**
+   * Resolves the reservation and records the request as failed. With `observed`, it first
+   * commits the record Stripe showed after a partial change (a schedule released or created
+   * before a later step was refused), with `subscription.changed.v2` from the claim's actor.
+   */
+  readonly resolve: (
+    claim: MutationClaim,
+    response: MutationResponse,
+    observed?: RecordSync,
+  ) => Promise<boolean>;
 
   /** Lists reservations whose lease expired, oldest first, across organizations. */
   readonly findExpired: (

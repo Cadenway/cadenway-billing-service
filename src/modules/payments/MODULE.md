@@ -63,10 +63,11 @@ request. The value is nullable for earlier reservations and initial purchases.
 Migration `0014_stripe_checkout_interval.sql` adds the nullable requested interval to the
 Checkout reservation; `null` is the configured Checkout price, as for earlier reservations.
 Migration `0013_subscription_records.sql` adds both subscription tables with forced tenant RLS
-and an index of reserved records by lease expiry for the recovery worker. It backfills nothing:
-a Team organization settled before it has no record until its next reconciled Stripe event, and
-its details and mutations answer `503 billing.unavailable` until then. Rollback: the previous
-binary ignores both tables.
+and an index of reserved records by lease expiry for the recovery worker. A Team organization
+settled before it gets its record from an authenticated Stripe read: on its first details read or
+mutation, and from the recovery worker, which creates a bounded batch of missing records every
+pass, under the entitlement and binding locks, with a `reconciled` v2 event. Rollback: the
+previous binary ignores both tables.
 
 ## API
 
@@ -170,8 +171,10 @@ Subscription mutations reserve the record in one tenant transaction, call Stripe
 transaction with a 30-second timeout under a three-minute lease, never start a call with less
 than 35 seconds of lease left, then commit the record, the entitlement when the seats grew, both
 events and the stored response under the record lock only while their generation still holds the
-reservation. A definite Stripe refusal resolves the reservation and fails the request; an
-uncertain outcome keeps it and answers 503. A retry with the same key after the lease expired,
+reservation. A definite Stripe refusal can follow a successful step (a schedule released or
+created), so Billing reads the subscription and its schedule back, commits what Stripe shows,
+then resolves the reservation and fails the request; without that read the reservation stays
+for recovery. An uncertain outcome keeps it and answers 503. A retry with the same key after the lease expired,
 or the recovery worker every 30 seconds, claims it (generation plus one, renewed lease), resends
 within 23 hours of its creation and otherwise commits only what a Stripe read proves.
 A reconciled Stripe subscription event also commits the record it reads, with a v2 event from

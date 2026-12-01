@@ -149,9 +149,84 @@ describe('SubscriptionMutationRunner', () => {
 
   it('resolves the reservation without change after a definite Stripe refusal', async () => {
     const work = store();
-    await run(new SubscriptionMutationRunner(work, stripe('refused'), () => now));
+    const unchanged = {
+      ...increased,
+      item: increased.item && { ...increased.item, quantity: 25 },
+    };
+    await run(new SubscriptionMutationRunner(work, stripe('refused', unchanged), () => now));
 
     expect(work.resolve).toHaveBeenCalledWith(claim, unavailable);
+    expect(work.commit).not.toHaveBeenCalled();
+  });
+
+  it('commits the released decrease when the quantity update is refused afterwards', async () => {
+    const scheduled: MutationClaim = {
+      ...claim,
+      mutation: {
+        kind: 'increase-seats',
+        subscriptionId: 'sub_atelier_nord',
+        quantity: 27,
+        seatsInUse: 18,
+        releaseScheduleId: 'sub_sched_atelier',
+      },
+      state: {
+        record: {
+          ...record,
+          scheduleId: 'sub_sched_atelier',
+          scheduledSeatChange: { requestedQuantity: 20, quantity: 20, effectiveAt: renewal },
+        },
+        entitlement,
+      },
+    };
+    const work = store({
+      reserve: vi.fn().mockResolvedValue({ status: 'claimed', claim: scheduled }),
+    });
+    const released = {
+      ...increased,
+      item: increased.item && { ...increased.item, quantity: 25 },
+    };
+    const provider = stripe('refused', released);
+
+    await expect(run(new SubscriptionMutationRunner(work, provider, () => now))).resolves.toEqual({
+      status: 'response',
+      response: unavailable,
+    });
+    expect(provider.observe).toHaveBeenCalledOnce();
+    expect(work.resolve).toHaveBeenCalledWith(scheduled, unavailable, {
+      changes: ['seat-decrease-cancelled'],
+      record: expect.objectContaining({
+        version: 8,
+        scheduleId: null,
+        scheduledSeatChange: null,
+        seatQuantity: 25,
+      }) as unknown,
+    });
+  });
+
+  it('creates the missing record of an earlier Team customer from Stripe, then reserves', async () => {
+    const work = store({
+      reserve: vi
+        .fn()
+        .mockResolvedValueOnce({ status: 'unavailable' })
+        .mockResolvedValueOnce({ status: 'claimed', claim }),
+    });
+    const ensure = vi.fn().mockResolvedValue(true);
+    const result = await run(
+      new SubscriptionMutationRunner(work, stripe('applied'), () => now, { ensure }),
+    );
+
+    expect(ensure).toHaveBeenCalledExactlyOnceWith(claim.organizationId);
+    expect(work.reserve).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({ status: 'response', response: { kind: 'ok', version: 8 } });
+  });
+
+  it('keeps a refused partial change reserved when Stripe cannot be read back', async () => {
+    const work = store();
+    const provider = stripe('refused');
+    vi.mocked(provider.observe).mockRejectedValue(new Error('timeout'));
+    await run(new SubscriptionMutationRunner(work, provider, () => now));
+
+    expect(work.resolve).not.toHaveBeenCalled();
   });
 
   it('never resends past the idempotency window and commits only what Stripe shows', async () => {
