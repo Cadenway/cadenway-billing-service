@@ -157,6 +157,28 @@ describe('appConfigSchema', () => {
     ]);
   });
 
+  it('offers only allowed Team prices per interval, read with a mode-matched key', () => {
+    const offered = {
+      ...complete,
+      BILLING_STRIPE_TEAM_PRICE_IDS: '["price_team_month"]',
+      BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID: 'price_team_month',
+      BILLING_STRIPE_TEAM_YEARLY_PRICE_ID: 'price_team_year',
+    };
+    const result = appConfigSchema.safeParse(offered);
+    if (result.success) throw new Error('An unlisted offered price was accepted.');
+    expect(result.error.issues.map(({ path }) => path[0])).toEqual([
+      'BILLING_STRIPE_TEAM_YEARLY_PRICE_ID',
+      'BILLING_STRIPE_API_KEY',
+    ]);
+    expect(
+      loadConfig(appConfigSchema, {
+        ...offered,
+        BILLING_STRIPE_TEAM_PRICE_IDS: '["price_team_month","price_team_year"]',
+        BILLING_STRIPE_API_KEY: 'rk_test_fixture',
+      }),
+    ).toMatchObject({ BILLING_STRIPE_TEAM_YEARLY_PRICE_ID: 'price_team_year' });
+  });
+
   it('requires a mode-matched Stripe key to enable linked invoice reads', () => {
     const cursorKey = Buffer.alloc(32, 7).toString('base64url');
     const linkedInvoices = { ...complete, BILLING_STRIPE_INVOICE_CURSOR_KEY: cursorKey };

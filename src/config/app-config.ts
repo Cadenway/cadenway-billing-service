@@ -42,6 +42,8 @@ import { z } from 'zod';
  * - `BILLING_STRIPE_FREE_RETURN_ENABLED` allows verified cancellation to restore Free limits.
  * - `BILLING_STRIPE_WEBHOOK_INBOX_ENABLED` admits eligible deliveries before settlement.
  * - `BILLING_STRIPE_INVOICE_CURSOR_KEY` enables linked invoice reads and seals their cursors.
+ * - `BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID` and `BILLING_STRIPE_TEAM_YEARLY_PRICE_ID` name the allowed
+ *   Team prices the plan catalog and Checkout offer per interval.
  * - `ORGANIZATION_SERVICE_URL`, `STORAGE_SERVICE_URL` and `INTERNAL_TOKEN_PRIVATE_JWK`
  *   identify and authenticate the authority reads when the worker is enabled.
  *
@@ -62,6 +64,8 @@ export type AppConfig = BaseConfig &
     readonly BILLING_STRIPE_TEAM_PRICE_IDS?: readonly string[] | undefined;
     readonly BILLING_STRIPE_INVOICE_CURSOR_KEY?: string | undefined;
     readonly BILLING_STRIPE_CHECKOUT_PRICE_ID?: string | undefined;
+    readonly BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID?: string | undefined;
+    readonly BILLING_STRIPE_TEAM_YEARLY_PRICE_ID?: string | undefined;
     readonly BILLING_STRIPE_CHECKOUT_SUCCESS_URL?: string | undefined;
     readonly BILLING_STRIPE_CHECKOUT_CANCEL_URL?: string | undefined;
     readonly ORGANIZATION_SERVICE_URL?: string | undefined;
@@ -123,6 +127,8 @@ const stripeTeamPrices = stripeList(
     .max(8),
   'Expected one to eight Stripe Team price IDs as JSON.',
 );
+
+const stripePriceId = z.string().regex(/^price_[A-Za-z0-9_]{1,249}$/u);
 
 /** Loads optional public verification keys for one quota owner using the kit's validation. */
 function optionalQuotaIssuer(issuer: 'organization-service' | 'storage-service') {
@@ -187,10 +193,9 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
       .regex(/^(?:sk|rk)_(?:test|live)_[A-Za-z0-9_]{1,255}$/u)
       .optional(),
     BILLING_STRIPE_TEAM_PRICE_IDS: stripeTeamPrices.optional(),
-    BILLING_STRIPE_CHECKOUT_PRICE_ID: z
-      .string()
-      .regex(/^price_[A-Za-z0-9_]{1,249}$/u)
-      .optional(),
+    BILLING_STRIPE_CHECKOUT_PRICE_ID: stripePriceId.optional(),
+    BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID: stripePriceId.optional(),
+    BILLING_STRIPE_TEAM_YEARLY_PRICE_ID: stripePriceId.optional(),
     BILLING_STRIPE_CHECKOUT_SUCCESS_URL: checkoutReturnUrl.optional(),
     BILLING_STRIPE_CHECKOUT_CANCEL_URL: checkoutReturnUrl.optional(),
     BILLING_STRIPE_INVOICE_CURSOR_KEY: z
@@ -247,7 +252,25 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
         }
       }
     }
-    if (config.BILLING_STRIPE_SETTLEMENT_ENABLED || config.BILLING_STRIPE_INVOICE_CURSOR_KEY) {
+    for (const key of [
+      'BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID',
+      'BILLING_STRIPE_TEAM_YEARLY_PRICE_ID',
+    ] as const) {
+      const offered = config[key];
+      if (offered !== undefined && !config.BILLING_STRIPE_TEAM_PRICE_IDS?.includes(offered)) {
+        context.addIssue({
+          code: 'custom',
+          path: [key],
+          message: 'An offered Team price must be one of the allowed Team prices.',
+        });
+      }
+    }
+    if (
+      config.BILLING_STRIPE_SETTLEMENT_ENABLED ||
+      config.BILLING_STRIPE_INVOICE_CURSOR_KEY ||
+      config.BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID ||
+      config.BILLING_STRIPE_TEAM_YEARLY_PRICE_ID
+    ) {
       const key = config.BILLING_STRIPE_API_KEY;
       if (
         key === undefined ||
