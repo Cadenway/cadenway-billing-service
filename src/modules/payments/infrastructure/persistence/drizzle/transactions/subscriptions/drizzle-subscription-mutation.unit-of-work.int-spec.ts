@@ -686,6 +686,61 @@ describe('subscription mutation reservations on PostgreSQL', () => {
     await expect(read(team)).resolves.toMatchObject({ snapshot: { plan: 'team', version: '3' } });
   });
 
+  it('keeps the ten seats a migrated Free organization brought to Team on a smaller increase', async () => {
+    const organizationId = await atelierNord();
+    await inTenant(organizationId, () =>
+      tenant.run(async ({ client }) => {
+        await client.query(
+          'update stripe_subscription_snapshots set seats = 10 where organization_id = $1',
+          [organizationId],
+        );
+        await client.query(
+          'update subscription_records set seat_quantity = 3 where organization_id = $1',
+          [organizationId],
+        );
+      }),
+    );
+    const held = new DrizzleSubscriptionMutationUnitOfWork(
+      tenant,
+      new SystemTransactionRunner<DatabaseSchema>(application ?? fail()),
+      legacy,
+      5,
+      new StripeEntitlementOutboxFence(
+        { seatLimit: 5, storageByteLimit: 2_000_000_000 },
+        new StripeEntitlementOutbox(validatingWriter),
+      ),
+      new SubscriptionRecordOutbox(validatingWriter),
+      10,
+    );
+    const reservation = await inTenant(organizationId, () =>
+      held.reserve(
+        seats(organizationId, 'seats-4', 4),
+        (state, checkoutPending) =>
+          decideSeatChange(state.record, {
+            quantity: 4,
+            seatsInUse: 3,
+            checkoutPending,
+            decreaseEnabled: false,
+          }),
+        (_decision, state) => committedResponse('update-seats', state, 3),
+      ),
+    );
+    if (reservation.status !== 'claimed') throw new Error('Expected a claim.');
+    const outcome = resolveMutationOutcome(
+      reservation.claim.state.record,
+      reservation.claim.mutation,
+      observed(organizationId, 4),
+    );
+    if (outcome.kind !== 'present') throw new Error('Expected the increase to be present.');
+    await expect(
+      inTenant(organizationId, () =>
+        held.commit(reservation.claim, outcome, (state) =>
+          committedResponse('update-seats', state, 3),
+        ),
+      ),
+    ).resolves.toMatchObject({ body: { seats: { limit: 10, quantity: 4 } } });
+  });
+
   it('creates the record of an earlier Team customer once, from the Stripe read', async () => {
     const organizationId = randomUUID();
     const suffix = organizationId.replaceAll('-', '');

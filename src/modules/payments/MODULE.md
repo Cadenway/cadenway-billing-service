@@ -232,7 +232,11 @@ attempt counts, age and a digest for correlation. The endpoint never stores raw 
   for an organization with a record, `subscription.changed.v2` (`reconciled`, system actor). An
   organization that never paid keeps record version zero, so it gets v1 only. Version zero itself
   stays the legacy baseline. Enable it only once organization-service and storage-service accept a
-  Free snapshot with the current limits; a new Checkout accepts either Free allowance.
+  Free snapshot with the current limits. The flag decides only what a new commit writes: a Free
+  snapshot carrying either allowance stays valid when the flag is turned off again. A new Checkout
+  accepts both, settlement grants at least the Free seat limit the Team purchase replaces, a
+  repeated cancellation leaves a Free snapshot unchanged, and while seat decreases are disabled a
+  Team limit that took over the larger Free allowance keeps it in reconciliation and mutations.
 
 - The Stripe SDK verifies signatures locally. The webhook adapter receives the active endpoint
   secrets and uses the SDK's five-minute tolerance with the server clock.

@@ -251,6 +251,136 @@ describe('Stripe Checkout settlement PostgreSQL transactions', () => {
     ]);
   });
 
+  it('lets a customer migrated to ten seats and 5 GB buy Team again after the flag is turned off', async () => {
+    const organizationId = randomUUID();
+    const oldSession = { ...(await reserve(organizationId)), customerId: 'cus_migrated_fixture' };
+    const first = new DrizzleStripeCheckoutSettlement(runner, fence, false, freeSeats);
+    await inTenant(organizationId, () =>
+      first.settle({
+        organizationId,
+        eventId: 'evt_migrated_first',
+        session: oldSession,
+        decision,
+      }),
+    );
+    // The return to Free and the Free limits migration ran while the flag was on.
+    await inTenant(organizationId, () =>
+      runner.run(async ({ client }) => {
+        await client.query(
+          `update stripe_subscription_snapshots
+           set plan = 'free', seats = 10, storage_bytes = 5000000000, version = version + 2
+           where organization_id = $1`,
+          [organizationId],
+        );
+      }),
+    );
+    // The flag is off again: Billing commits five seats and 2 GB but accepts both allowances.
+    const flagOff = {
+      seats: 5,
+      storageBytes: 2_000_000_000,
+      legacy: { seats: 5, storageBytes: 2_000_000_000 },
+      accepted: [
+        { seats: 5, storageBytes: 2_000_000_000 },
+        { seats: 10, storageBytes: 5_000_000_000 },
+      ],
+    };
+    const repeatedCancellation = new DrizzleStripeReconciliationUnitOfWork(runner, fence);
+    await inTenant(organizationId, () =>
+      repeatedCancellation.run(organizationId, async (transaction) => {
+        await transaction.lockBinding();
+        expect(
+          await transaction.apply({
+            kind: 'apply',
+            plan: 'free',
+            limits: { seats: 5, storageBytes: 2_000_000_000 },
+          }),
+        ).toBe('unchanged');
+      }),
+    );
+
+    const resumed = new DrizzleCheckoutUnitOfWork(runner, 'b'.repeat(64), flagOff);
+    const claim = await inTenant(organizationId, () =>
+      resumed.claim({ organizationId, actorId, idempotencyKey: 'after-rollback', plan: 'team' }),
+    );
+    if (claim.status !== 'claimed') throw new Error('The migrated customer cannot check out.');
+    expect(claim.customerId).toBe(oldSession.customerId);
+    const dispatched = await inTenant(organizationId, () =>
+      resumed.saveRequest(organizationId, claim.token, {
+        organizationId,
+        providerKey: claim.providerKey,
+        customerId: oldSession.customerId,
+        priceId: oldSession.priceId,
+        quantity: oldSession.quantity,
+        successUrl: 'https://app.example.test/success',
+        cancelUrl: 'https://app.example.test/cancel',
+        expiresAt: Math.floor(Date.now() / 1_000) + 2 * 60 * 60,
+      }),
+    );
+    expect(dispatched).toMatchObject({ status: 'first-dispatch' });
+
+    const monotonic = new StripeEntitlementOutboxFence(
+      { seatLimit: flagOff.seats, storageByteLimit: flagOff.storageBytes },
+      {
+        append: async (scope, tenantId, entitlement) => {
+          await scope.client.query(
+            `insert into outbox_events (id, event_name, subject, stream, organization_id, payload)
+             values ($1, 'fixture', 'fixture', 'EVENTS', $2, $3)`,
+            [randomUUID(), tenantId, JSON.stringify(entitlement)],
+          );
+        },
+      },
+    );
+    const settlement = new DrizzleStripeCheckoutSettlement(
+      runner,
+      monotonic,
+      false,
+      flagOff.seats,
+      flagOff.storageBytes,
+      undefined,
+      flagOff.accepted,
+    );
+    const session = {
+      ...oldSession,
+      sessionId: 'cs_test_migrated_second',
+      subscriptionId: 'sub_migrated_second',
+      providerKey: claim.providerKey,
+    };
+    await expect(
+      inTenant(organizationId, () =>
+        settlement.settle({
+          organizationId,
+          eventId: 'evt_migrated_second',
+          session,
+          decision,
+        }),
+      ),
+    ).resolves.toBe('applied');
+    const granted = await inTenant(organizationId, () =>
+      runner.run(async ({ client }) => {
+        const { rows } = await client.query(
+          'select plan, seats from stripe_subscription_snapshots where organization_id = $1',
+          [organizationId],
+        );
+        return rows;
+      }),
+    );
+    expect(granted).toEqual([{ plan: 'team', seats: '10' }]);
+
+    // Later deliveries with the small quantity keep the ten seats instead of being refused.
+    const reconciliation = new DrizzleStripeReconciliationUnitOfWork(
+      runner,
+      monotonic,
+      undefined,
+      Math.max(...flagOff.accepted.map((allowance) => allowance.seats)),
+    );
+    await inTenant(organizationId, () =>
+      reconciliation.run(organizationId, async (transaction) => {
+        await transaction.lockBinding();
+        expect(await transaction.apply(decision)).toBe('unchanged');
+      }),
+    );
+  });
+
   it('atomically creates the initial binding, entitlement, outbox and receipt exactly once', async () => {
     const organizationId = orgs[0];
     const session = await reserve(organizationId);

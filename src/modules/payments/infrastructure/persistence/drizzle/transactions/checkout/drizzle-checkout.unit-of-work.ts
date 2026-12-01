@@ -76,6 +76,7 @@ export class DrizzleCheckoutUnitOfWork implements CheckoutUnitOfWork {
       readonly seats: number;
       readonly storageBytes: number;
       readonly legacy?: { readonly seats: number; readonly storageBytes: number };
+      readonly accepted?: readonly { readonly seats: number; readonly storageBytes: number }[];
     },
   ) {
     if (!/^[a-f0-9]{64}$/u.test(dispatchKeyDigest)) {
@@ -383,7 +384,8 @@ export class DrizzleCheckoutUnitOfWork implements CheckoutUnitOfWork {
       plan === 'free' &&
       limits !== undefined &&
       stripeCustomerId.safeParse(customerId).success &&
-      [limits, limits.legacy].some(
+      // Any Free allowance a snapshot may carry, whatever the new-limits flag says today.
+      (limits.accepted ?? [limits, limits.legacy]).some(
         (allowance) =>
           Number(seats) === allowance?.seats && Number(storageBytes) === allowance.storageBytes,
       )

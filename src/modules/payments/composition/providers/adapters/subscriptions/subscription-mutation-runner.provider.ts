@@ -56,6 +56,7 @@ export const subscriptionMutationStoreProvider: FactoryProvider<SubscriptionMuta
           decreases,
         ),
         new SubscriptionRecordOutbox(writer),
+        decreases ? undefined : Math.max(...free.accepted.map((allowance) => allowance.seats)),
       );
     },
   };

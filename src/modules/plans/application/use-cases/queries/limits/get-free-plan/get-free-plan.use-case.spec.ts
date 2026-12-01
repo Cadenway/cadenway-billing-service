@@ -9,6 +9,10 @@ describe('GetFreePlan', () => {
       seats: 5,
       storageBytes: 2_000_000_000,
       legacy: { seats: 5, storageBytes: 2_000_000_000 },
+      accepted: [
+        { seats: 5, storageBytes: 2_000_000_000 },
+        { seats: 10, storageBytes: 5_000_000_000 },
+      ],
     });
   });
 
@@ -18,6 +22,10 @@ describe('GetFreePlan', () => {
       seats: 10,
       storageBytes: 5_000_000_000,
       legacy: { seats: 5, storageBytes: 2_000_000_000 },
+      accepted: [
+        { seats: 5, storageBytes: 2_000_000_000 },
+        { seats: 10, storageBytes: 5_000_000_000 },
+      ],
     });
   });
 });

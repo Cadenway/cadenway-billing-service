@@ -68,7 +68,12 @@ export const startBillingCheckoutProvider: FactoryProvider<StartBillingCheckout 
       createOrganizationCheckoutAuthority(
         client,
         (organizationId) => entitlement.execute({ organizationId }),
-        { successUrl, cancelUrl, freeSeatLimit: limits.seats },
+        {
+          successUrl,
+          cancelUrl,
+          freeSeatLimit: limits.seats,
+          acceptedFreeSeats: limits.accepted.map((allowance) => allowance.seats),
+        },
       ),
       createStripeCheckoutProvider(key, config.BILLING_STRIPE_WEBHOOK_MODE === 'live'),
       (organizationId, providerKey, sessionId) =>

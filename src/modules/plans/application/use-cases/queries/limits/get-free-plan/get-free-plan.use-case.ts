@@ -23,6 +23,13 @@ export class GetFreePlan {
       seats: limits.seats,
       storageBytes: limits.storageBytes,
       legacy: { seats: FREE_PLAN_LIMITS.seats, storageBytes: FREE_PLAN_LIMITS.storageBytes },
+      accepted: [
+        { seats: FREE_PLAN_LIMITS.seats, storageBytes: FREE_PLAN_LIMITS.storageBytes },
+        {
+          seats: CURRENT_FREE_PLAN_LIMITS.seats,
+          storageBytes: CURRENT_FREE_PLAN_LIMITS.storageBytes,
+        },
+      ],
     };
   }
   // #endregion
