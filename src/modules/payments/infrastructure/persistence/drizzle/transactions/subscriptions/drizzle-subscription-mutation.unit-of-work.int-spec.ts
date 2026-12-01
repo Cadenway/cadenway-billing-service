@@ -30,6 +30,7 @@ import type { ObservedSubscription } from '../../../../../domain/value-objects/s
 import { StripeEntitlementOutbox } from '../../../../messaging/outbox/subscriptions/stripe-entitlement-outbox.adapter.js';
 import { SubscriptionRecordOutbox } from '../../../../messaging/outbox/subscriptions/subscription-record-outbox.adapter.js';
 import { DrizzleSeatCoverageCandidates } from '../../repositories/subscriptions/drizzle-seat-coverage-candidates.repository.js';
+import { DrizzleFreeEntitlementMigration } from './drizzle-free-entitlement-migration.transaction.js';
 import { DrizzleSubscriptionMutationUnitOfWork } from './drizzle-subscription-mutation.unit-of-work.js';
 import { DrizzleSubscriptionRecordBackfill } from './drizzle-subscription-record-backfill.transaction.js';
 import { StripeEntitlementOutboxFence } from './stripe-entitlement-outbox-fence.transaction.js';
@@ -605,6 +606,84 @@ describe('subscription mutation reservations on PostgreSQL', () => {
 
     expect(queued).toContain(active);
     expect(queued).not.toContain(pastDue);
+  });
+
+  it('migrates the former Free limits once, without a binding, at the next version', async () => {
+    const migration = new DrizzleFreeEntitlementMigration(
+      tenant,
+      legacy,
+      new StripeEntitlementOutbox(validatingWriter),
+      new SubscriptionRecordOutbox(validatingWriter),
+    );
+    const former = { seats: 5, storageBytes: 2_000_000_000 };
+    const allowance = { seats: 10, storageBytes: 5_000_000_000 };
+    const neverPaid = randomUUID();
+    const returned = await atelierNord();
+    await inTenant(returned, () =>
+      tenant.run(async ({ client }) => {
+        await client.query(
+          `update stripe_subscription_snapshots set plan = 'free', seats = 5,
+             storage_bytes = 2000000000, version = 4 where organization_id = $1`,
+          [returned],
+        );
+        await client.query(
+          `update subscription_records set plan = 'free', status = 'none', price_id = null,
+             price_interval = null, price_unit_amount = null, price_currency = null,
+             period_start = null, period_end = null, seat_quantity = null
+           where organization_id = $1`,
+          [returned],
+        );
+      }),
+    );
+    const team = await atelierNord();
+    const migrate = (organizationId: string) =>
+      inTenant(organizationId, () => migration.migrate(organizationId, former, allowance));
+
+    await expect(migrate(neverPaid)).resolves.toBe('migrated');
+    await expect(migrate(neverPaid)).resolves.toBe('unchanged');
+    await expect(migrate(returned)).resolves.toBe('migrated');
+    await expect(migrate(team)).resolves.toBe('unchanged');
+
+    const read = (organizationId: string) =>
+      inTenant(organizationId, () =>
+        tenant.run(async ({ client }) => {
+          const snapshot = await client.query(
+            'select plan, seats, storage_bytes, version from stripe_subscription_snapshots where organization_id = $1',
+            [organizationId],
+          );
+          const events = await client.query(
+            'select event_name, payload from outbox_events where organization_id = $1 order by event_name',
+            [organizationId],
+          );
+          return { snapshot: snapshot.rows[0], events: events.rows };
+        }),
+      );
+    await expect(read(neverPaid)).resolves.toMatchObject({
+      snapshot: { plan: 'free', seats: '10', storage_bytes: '5000000000', version: '1' },
+      events: [
+        {
+          event_name: 'subscription.changed.v1',
+          payload: { plan: 'free', seatLimit: 10, storageByteLimit: 5_000_000_000, version: 1 },
+        },
+      ],
+    });
+    await expect(read(returned)).resolves.toMatchObject({
+      snapshot: { plan: 'free', seats: '10', version: '5' },
+      events: [
+        { event_name: 'subscription.changed.v1', payload: { version: 5, seatLimit: 10 } },
+        {
+          event_name: 'subscription.changed.v2',
+          payload: {
+            actor: { type: 'system', id: 'billing-service' },
+            version: 8,
+            changes: ['reconciled'],
+            plan: 'free',
+            entitlementVersion: 5,
+          },
+        },
+      ],
+    });
+    await expect(read(team)).resolves.toMatchObject({ snapshot: { plan: 'team', version: '3' } });
   });
 
   it('creates the record of an earlier Team customer once, from the Stripe read', async () => {

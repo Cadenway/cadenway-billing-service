@@ -44,6 +44,10 @@ version as `ETag`. `PUT /internal/v1/billing/subscription/scheduled-plan-change`
 return to Free, which reads the active seats from Organization and refuses usage above the Free
 limits. Both answer `503 billing.unavailable` without a verified usage baseline.
 
+With `BILLING_NEW_FREE_LIMITS_ENABLED`, a worker walks `usage_organizations` in batches of 50
+with a wrapping cursor and calls Payments' `public/subscriptions/migrate-free-entitlement` for
+each organization in its tenant scope.
+
 ## Events emitted
 
 `evt.quota.threshold-reached.v1` records the metric, confirmed used amount, limit and quota

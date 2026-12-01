@@ -154,8 +154,12 @@ export class DrizzleStripeCheckoutSettlement implements StripeCheckoutSettlement
             binding?.customer_id !== attempt.provider_customer_id ||
             binding.subscription_id === session.subscriptionId ||
             current?.plan !== 'free' ||
-            current.seats !== this.freeSeatLimit ||
-            current.storage_bytes !== this.freeStorageByteLimit
+            !(
+              (current.seats === this.freeSeatLimit &&
+                current.storage_bytes === this.freeStorageByteLimit) ||
+              (current.seats === this.records?.legacy.seatLimit &&
+                current.storage_bytes === this.records.legacy.storageByteLimit)
+            )
           )
             return 'retry';
         } else if (

@@ -1,0 +1,1 @@
+ALTER TABLE "stripe_subscription_snapshots" DROP CONSTRAINT "stripe_subscription_snapshots_organization_id_stripe_bindings_organization_id_fk";

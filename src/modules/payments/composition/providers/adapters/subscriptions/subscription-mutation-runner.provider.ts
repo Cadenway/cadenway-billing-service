@@ -42,7 +42,12 @@ export const subscriptionMutationStoreProvider: FactoryProvider<SubscriptionMuta
       return new DrizzleSubscriptionMutationUnitOfWork(
         tenant,
         system,
-        { plan: 'free', seatLimit: free.seats, storageByteLimit: free.storageBytes, version: 0 },
+        {
+          plan: 'free',
+          seatLimit: free.legacy.seats,
+          storageByteLimit: free.legacy.storageBytes,
+          version: 0,
+        },
         decreases ? 1 : free.seats,
         new StripeEntitlementOutboxFence(
           { seatLimit: free.seats, storageByteLimit: free.storageBytes },

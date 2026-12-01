@@ -17,8 +17,8 @@ export const getBillingEntitlementProvider: FactoryProvider<GetBillingEntitlemen
     const free = plans.execute();
     return new GetBillingEntitlement((organizationId) => reader.read(organizationId), {
       plan: free.id,
-      seatLimit: free.seats,
-      storageByteLimit: free.storageBytes,
+      seatLimit: free.legacy.seats,
+      storageByteLimit: free.legacy.storageBytes,
       version: 0,
     });
   },

@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { GetMeasuredUsage } from './application/use-cases/queries/usage/get-measured-usage/get-measured-usage.use-case.js';
 import { PaymentsModule } from '../payments/payments.module.js';
 import { usageObservationProviders } from './composition/providers/adapters/messaging/usage-observation.provider.js';
+import { freeLimitsMigrationWorkerProvider } from './composition/providers/adapters/workers/free-limits-migration-worker.provider.js';
 import { usageRebuildProvider } from './composition/providers/adapters/rebuild/usage-rebuild.provider.js';
 import { verifiedUsageReaderProvider } from './composition/providers/adapters/usage/verified-usage-reader.provider.js';
 import { getBillingSubscriptionProvider } from './composition/providers/use-cases/subscription/get-billing-subscription.provider.js';
@@ -26,6 +27,7 @@ import { BillingSubscriptionController } from './presentation/http/controllers/s
     getMeasuredUsageProvider,
     ...usageObservationProviders,
     usageRebuildProvider,
+    freeLimitsMigrationWorkerProvider,
   ],
   exports: [GetMeasuredUsage],
 })

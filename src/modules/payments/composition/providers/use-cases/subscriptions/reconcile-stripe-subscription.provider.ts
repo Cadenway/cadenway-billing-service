@@ -31,7 +31,7 @@ export const reconcileStripeSubscriptionProvider: FactoryProvider<ReconcileStrip
       }
 
       const liveMode = config.BILLING_STRIPE_WEBHOOK_MODE === 'live';
-      const { seats, storageBytes } = plans.execute();
+      const { seats, storageBytes, legacy } = plans.execute();
       const freeReturnEnabled = config.BILLING_STRIPE_FREE_RETURN_ENABLED;
       const decreases = config.BILLING_SEAT_DECREASE_ENABLED;
       const fence = new StripeEntitlementOutboxFence(
@@ -44,7 +44,12 @@ export const reconcileStripeSubscriptionProvider: FactoryProvider<ReconcileStrip
         new DrizzleStripeBindingReader(tenant),
         createStripeSubscriptionProvider(key, liveMode),
         new DrizzleStripeReconciliationUnitOfWork(tenant, fence, {
-          legacy: { plan: 'free', seatLimit: seats, storageByteLimit: storageBytes, version: 0 },
+          legacy: {
+            plan: 'free',
+            seatLimit: legacy.seats,
+            storageByteLimit: legacy.storageBytes,
+            version: 0,
+          },
           outbox: new SubscriptionRecordOutbox(writer),
         }),
         {
