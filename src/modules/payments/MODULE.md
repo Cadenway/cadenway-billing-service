@@ -13,6 +13,7 @@ Authenticates Stripe payment deliveries. Stripe owns hosted checkout and card da
 | `public/subscriptions/read-subscription-details`    | `usage`          |
 | `public/subscriptions/schedule-billing-plan-change` | `usage`          |
 | `public/subscriptions/get-subscription-summary`     | `sales`          |
+| `public/subscriptions/migrate-free-entitlement`     | `usage`          |
 
 ## Owned tables
 
@@ -60,6 +61,9 @@ Migration `0009_stripe_webhook_inbox.sql` adds the inbox with forced RLS and a d
 index. A worker-only system scope can claim pending rows. Other writes use the resolved tenant.
 Migration `0010_stripe_checkout_customer.sql` adds the customer ID to the immutable Checkout
 request. The value is nullable for earlier reservations and initial purchases.
+Migration `0018_free_snapshot_without_binding.sql` drops the foreign key from the snapshot to the
+binding, so an organization that never paid can hold the Free snapshot the Free limits migration
+commits; it only relaxes a constraint, and the previous binary keeps working.
 Migration `0016_subscription_renewal_floor.sql` adds the nullable requested quantity of a
 decrease Stripe applied at the renewal, kept until Billing sets the renewed period from the active
 seats; the previous binary ignores it.
@@ -219,6 +223,20 @@ at bounded intervals up to 15 minutes without discarding work. Warnings report f
 attempt counts, age and a digest for correlation. The endpoint never stores raw provider deliveries.
 
 ## Decisions
+
+- `BILLING_NEW_FREE_LIMITS_ENABLED` (default false) moves the Free allowance from five seats and
+  2,000,000,000 bytes to ten seats and 5,000,000,000 bytes. Every return to Free then commits the
+  current allowance at the next entitlement version, and `MigrateFreeEntitlement` (run by Usage's
+  worker over enrolled organizations) commits it at the next version for every organization still
+  on the former limits, the version-zero baseline included, with `subscription.changed.v1` and,
+  for an organization with a record, `subscription.changed.v2` (`reconciled`, system actor). An
+  organization that never paid keeps record version zero, so it gets v1 only. Version zero itself
+  stays the legacy baseline. Enable it only once organization-service and storage-service accept a
+  Free snapshot with the current limits. The flag decides only what a new commit writes: a Free
+  snapshot carrying either allowance stays valid when the flag is turned off again. A new Checkout
+  accepts both, settlement grants at least the Free seat limit the Team purchase replaces, a
+  repeated cancellation leaves a Free snapshot unchanged, and while seat decreases are disabled a
+  Team limit that took over the larger Free allowance keeps it in reconciliation and mutations.
 
 - The Stripe SDK verifies signatures locally. The webhook adapter receives the active endpoint
   secrets and uses the SDK's five-minute tolerance with the server clock.

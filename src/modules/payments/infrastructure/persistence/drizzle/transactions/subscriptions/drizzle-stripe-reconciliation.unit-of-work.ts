@@ -30,6 +30,7 @@ export class DrizzleStripeReconciliationUnitOfWork implements StripeReconciliati
       readonly legacy: BillingEntitlement;
       readonly outbox: Pick<SubscriptionRecordOutbox, 'append'>;
     },
+    private readonly heldFreeSeats?: number,
   ) {}
   // #endregion
 
@@ -106,24 +107,31 @@ export class DrizzleStripeReconciliationUnitOfWork implements StripeReconciliati
             .where(eq(stripeSubscriptionSnapshots.organizationId, organizationId))
             .limit(1)
             .for('update');
-          // A settled cancellation is terminal for this binding. Only a paid Checkout can
-          // replace it and restore Team.
-          if (row?.plan === 'free' && decision.plan === 'team') return 'unchanged';
+          // A settled cancellation is terminal for this binding: only a paid Checkout can replace
+          // it and restore Team, and a repeated cancellation leaves the Free snapshot as it is,
+          // whichever Free allowance it carries; the Free limits migration alone moves it.
+          if (row?.plan === 'free') return 'unchanged';
           const previous: Entitlement | null =
             row === undefined
               ? null
-              : row.plan === 'free'
-                ? {
-                    kind: 'apply',
-                    plan: 'free',
-                    limits: { seats: row.seats, storageBytes: row.storageBytes },
-                  }
-                : {
-                    kind: 'apply',
-                    plan: 'team',
-                    limits: { seats: row.seats, storageBytes: row.storageBytes },
-                    scheduledCancellation: row.scheduledCancellation,
-                  };
+              : {
+                  kind: 'apply',
+                  plan: 'team',
+                  limits: { seats: row.seats, storageBytes: row.storageBytes },
+                  scheduledCancellation: row.scheduledCancellation,
+                };
+          // While seat decreases are disabled, a Team limit that took over a larger Free allowance
+          // (a migrated organization after the flag was turned off) keeps it instead of being
+          // refused by the quota fence on every delivery.
+          if (
+            this.heldFreeSeats !== undefined &&
+            row?.plan === 'team' &&
+            decision.plan === 'team' &&
+            decision.limits.seats < row.seats &&
+            row.seats <= this.heldFreeSeats
+          ) {
+            decision = { ...decision, limits: { ...decision.limits, seats: row.seats } };
+          }
           const scheduledCancellation = decision.plan === 'team' && decision.scheduledCancellation;
           if (
             row?.plan === decision.plan &&

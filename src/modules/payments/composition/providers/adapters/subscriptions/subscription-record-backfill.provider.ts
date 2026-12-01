@@ -37,7 +37,12 @@ export const subscriptionRecordBackfillProvider: FactoryProvider<SubscriptionRec
         new DrizzleSubscriptionRecordBackfill(
           tenant,
           system,
-          { plan: 'free', seatLimit: free.seats, storageByteLimit: free.storageBytes, version: 0 },
+          {
+            plan: 'free',
+            seatLimit: free.legacy.seats,
+            storageByteLimit: free.legacy.storageBytes,
+            version: 0,
+          },
           new SubscriptionRecordOutbox(writer),
         ),
       );

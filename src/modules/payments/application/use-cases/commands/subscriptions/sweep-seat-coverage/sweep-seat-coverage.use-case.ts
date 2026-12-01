@@ -11,6 +11,9 @@ export class SweepSeatCoverage {
   // #region Properties
   /** Last organization of the previous page, `null` to start from the beginning. */
   private cursor: string | null = null;
+
+  /** Last organization of the previous renewal batch, so failing renewals never starve others. */
+  private renewalCursor: string | null = null;
   // #endregion
 
   // #region Constructor
@@ -24,7 +27,8 @@ export class SweepSeatCoverage {
   // #region Methods
   /** Returns how many organizations this pass checked. */
   public async execute(): Promise<number> {
-    const renewals = await this.candidates.renewals(batchSize);
+    const renewals = await this.candidates.renewals(this.renewalCursor, batchSize);
+    this.renewalCursor = renewals.length < batchSize ? null : (renewals.at(-1) ?? null);
     const page = await this.candidates.page(this.cursor, batchSize);
     this.cursor = page.length < batchSize ? null : (page.at(-1) ?? null);
     const organizations = [...new Set([...renewals, ...page])];

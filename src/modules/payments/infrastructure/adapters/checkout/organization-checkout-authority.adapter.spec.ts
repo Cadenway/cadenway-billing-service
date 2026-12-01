@@ -103,6 +103,20 @@ describe('Organization Checkout seat authority', () => {
     ).resolves.toBeNull();
   });
 
+  it('admits a Free organization migrated to ten seats while the flag is off', async () => {
+    const fetch = vi.fn<InternalHttpClient['fetch']>();
+    fetch.mockResolvedValueOnce(snapshot(seatCount));
+    const authority = createOrganizationCheckoutAuthority(
+      { fetch },
+      () =>
+        Promise.resolve({ ...free, seatLimit: 10, storageByteLimit: 5_000_000_000, version: 1 }),
+      { ...settings, freeSeatLimit: free.seatLimit, acceptedFreeSeats: [5, 10] },
+    );
+    await expect(
+      authority.prepare(organizationId, providerKey, settings.priceId),
+    ).resolves.toMatchObject({ quantity: 5 });
+  });
+
   it.each([
     { ...free, plan: 'team' as const },
     { ...free, storageByteLimit: 100_000_000_001 },

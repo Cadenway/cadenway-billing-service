@@ -12,6 +12,11 @@ import { createOrganizationActiveSeatReader } from '../organization/organization
 
 type CheckoutSettings = Pick<CheckoutProviderRequest, 'successUrl' | 'cancelUrl'> & {
   readonly freeSeatLimit: number;
+  /**
+   * Seat limits of every Free allowance Billing commits; settlement keeps such a limit when the
+   * Team purchase is smaller, so it never refuses a migrated Free organization.
+   */
+  readonly acceptedFreeSeats?: readonly number[];
 };
 
 /** Prepares Checkout from one complete Organization snapshot and Billing's committed limits. */
@@ -33,7 +38,8 @@ export function createOrganizationCheckoutAuthority(
       if (
         quantity === null ||
         quantity < 1 ||
-        effectiveTeamSeatLimit(quantity, settings.freeSeatLimit) < entitlement.seatLimit
+        (effectiveTeamSeatLimit(quantity, settings.freeSeatLimit) < entitlement.seatLimit &&
+          !(settings.acceptedFreeSeats ?? []).includes(entitlement.seatLimit))
       ) {
         return null;
       }

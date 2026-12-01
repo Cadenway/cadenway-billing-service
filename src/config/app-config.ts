@@ -41,6 +41,9 @@ import { z } from 'zod';
  *   `BILLING_STRIPE_TEAM_PRICE_IDS` gate and configure canonical provider settlement.
  * - `BILLING_STRIPE_FREE_RETURN_ENABLED` allows verified cancellation to restore Free limits.
  * - `BILLING_STRIPE_WEBHOOK_INBOX_ENABLED` admits eligible deliveries before settlement.
+ * - `BILLING_NEW_FREE_LIMITS_ENABLED` commits the current Free allowance (ten seats, 5 GB) for every
+ *   return to Free and migrates organizations still on the former five seats and 2 GB; enable it
+ *   only once organization-service and storage-service accept a Free snapshot with those limits.
  * - `BILLING_SALES_REQUESTS_ENABLED` accepts Enterprise sales requests and lists their event as
  *   restricted; `IDENTITY_SERVICE_URL` locates the verified address of the requester.
  * - `BILLING_SEAT_DECREASE_ENABLED` allows scheduled seat decreases and Team seat limits equal to
@@ -70,6 +73,7 @@ export type AppConfig = BaseConfig &
     readonly BILLING_STRIPE_WEBHOOK_INBOX_ENABLED: boolean;
     readonly BILLING_SEAT_DECREASE_ENABLED: boolean;
     readonly BILLING_SALES_REQUESTS_ENABLED: boolean;
+    readonly BILLING_NEW_FREE_LIMITS_ENABLED: boolean;
     readonly IDENTITY_SERVICE_URL?: string | undefined;
     readonly BILLING_STRIPE_API_KEY?: string | undefined;
     readonly BILLING_STRIPE_TEAM_PRICE_IDS?: readonly string[] | undefined;
@@ -210,6 +214,10 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),
+    BILLING_NEW_FREE_LIMITS_ENABLED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
     IDENTITY_SERVICE_URL: sourceOrigin('Identity').optional(),
     BILLING_STRIPE_API_KEY: z
       .string()
@@ -275,6 +283,13 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
         code: 'custom',
         path: ['BILLING_STRIPE_FREE_RETURN_ENABLED'],
         message: 'Stripe settlement is required to restore the Free allowance after cancellation.',
+      });
+    }
+    if (config.BILLING_NEW_FREE_LIMITS_ENABLED && !config.BILLING_USAGE_ENABLED) {
+      context.addIssue({
+        code: 'custom',
+        path: ['BILLING_NEW_FREE_LIMITS_ENABLED'],
+        message: 'The Free limits migration walks the organizations Billing usage enrolls.',
       });
     }
     if (config.BILLING_SALES_REQUESTS_ENABLED) {

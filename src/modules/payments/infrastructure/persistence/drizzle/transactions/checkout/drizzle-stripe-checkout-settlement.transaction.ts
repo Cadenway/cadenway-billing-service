@@ -53,6 +53,10 @@ export class DrizzleStripeCheckoutSettlement implements StripeCheckoutSettlement
       readonly legacy: BillingEntitlement;
       readonly outbox: Pick<SubscriptionRecordOutbox, 'append'>;
     },
+    private readonly acceptedFree?: readonly {
+      readonly seats: number;
+      readonly storageBytes: number;
+    }[],
   ) {}
   // #endregion
 
@@ -154,8 +158,7 @@ export class DrizzleStripeCheckoutSettlement implements StripeCheckoutSettlement
             binding?.customer_id !== attempt.provider_customer_id ||
             binding.subscription_id === session.subscriptionId ||
             current?.plan !== 'free' ||
-            current.seats !== this.freeSeatLimit ||
-            current.storage_bytes !== this.freeStorageByteLimit
+            !this.isFreeAllowance(current.seats, current.storage_bytes)
           )
             return 'retry';
         } else if (
@@ -180,22 +183,22 @@ export class DrizzleStripeCheckoutSettlement implements StripeCheckoutSettlement
                   limits: { seats: current.seats, storageBytes: current.storage_bytes },
                   scheduledCancellation: current.scheduled_cancellation,
                 };
+        // A Team limit never falls below the Free limit it replaces, whichever Free allowance the
+        // snapshot carries.
+        const granted =
+          current?.plan === 'free' && current.seats > decision.limits.seats
+            ? { ...decision, limits: { ...decision.limits, seats: current.seats } }
+            : decision;
         const changed =
-          current?.plan !== decision.plan ||
-          current.seats !== decision.limits.seats ||
-          current.storage_bytes !== decision.limits.storageBytes;
+          current?.plan !== granted.plan ||
+          current.seats !== granted.limits.seats ||
+          current.storage_bytes !== granted.limits.storageBytes;
         const nextVersion = (current?.version ?? 0) + 1;
         if (!Number.isSafeInteger(nextVersion))
           throw new Error('Stripe entitlement version exhausted.');
         if (
           changed &&
-          !(await this.fence.authorizeChange(
-            scope,
-            organizationId,
-            previous,
-            decision,
-            nextVersion,
-          ))
+          !(await this.fence.authorizeChange(scope, organizationId, previous, granted, nextVersion))
         ) {
           return 'retry';
         }
@@ -224,10 +227,10 @@ export class DrizzleStripeCheckoutSettlement implements StripeCheckoutSettlement
                    updated_at = now()`,
             [
               organizationId,
-              decision.plan,
-              decision.limits.seats,
-              decision.limits.storageBytes,
-              decision.scheduledCancellation,
+              granted.plan,
+              granted.limits.seats,
+              granted.limits.storageBytes,
+              granted.scheduledCancellation,
               nextVersion,
             ],
           );
@@ -275,6 +278,24 @@ export class DrizzleStripeCheckoutSettlement implements StripeCheckoutSettlement
       );
       return outcome;
     });
+  }
+
+  /** Whether a Free snapshot carries any Free allowance Billing ever committed. */
+  private isFreeAllowance(seats: number, storageBytes: number): boolean {
+    const accepted = this.acceptedFree ?? [
+      { seats: this.freeSeatLimit, storageBytes: this.freeStorageByteLimit },
+      ...(this.records === undefined
+        ? []
+        : [
+            {
+              seats: this.records.legacy.seatLimit,
+              storageBytes: this.records.legacy.storageByteLimit,
+            },
+          ]),
+    ];
+    return accepted.some(
+      (allowance) => allowance.seats === seats && allowance.storageBytes === storageBytes,
+    );
   }
   // #endregion
 }

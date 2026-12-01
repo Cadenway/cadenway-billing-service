@@ -17,13 +17,19 @@ export class DrizzleSeatCoverageCandidates implements SeatCoverageCandidates {
   // #endregion
 
   // #region Methods
-  /** Records with a pending renewal floor and no reservation, least recently updated first. */
-  public renewals(limit: number): Promise<readonly string[]> {
+  /**
+   * Adjustable Team records with a pending renewal floor and no reservation, in organization
+   * order after the cursor. A past-due, unpaid or paused period keeps its floor without taking a
+   * place in the queue.
+   */
+  public renewals(after: string | null, limit: number): Promise<readonly string[]> {
     return this.list(
       `select organization_id from subscription_records
        where renewal_seat_floor is not null and reservation_id is null
-       order by updated_at limit $1`,
-      [limit],
+         and plan = 'team' and status in ('active', 'trialing')
+         and ($1::uuid is null or organization_id > $1::uuid)
+       order by organization_id limit $2`,
+      [after, limit],
     );
   }
 

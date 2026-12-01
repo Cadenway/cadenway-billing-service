@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 
 import { PlansModule } from '../plans/plans.module.js';
+import { MigrateFreeEntitlement } from './application/use-cases/commands/subscriptions/migrate-free-entitlement/migrate-free-entitlement.use-case.js';
 import { ScheduleBillingPlanChange } from './application/use-cases/commands/subscriptions/schedule-billing-plan-change/schedule-billing-plan-change.use-case.js';
 import { GetBillingEntitlement } from './application/use-cases/queries/subscriptions/get-billing-entitlement/get-billing-entitlement.use-case.js';
 import { GetSubscriptionSummary } from './application/use-cases/queries/subscriptions/get-subscription-summary/get-subscription-summary.use-case.js';
@@ -23,6 +24,7 @@ import {
   getSubscriptionSummaryProvider,
   readSubscriptionDetailsProvider,
 } from './composition/providers/use-cases/subscriptions/read-subscription-details.provider.js';
+import { migrateFreeEntitlementProvider } from './composition/providers/use-cases/subscriptions/migrate-free-entitlement.provider.js';
 import { reconcileSeatCoverageProvider } from './composition/providers/use-cases/subscriptions/reconcile-seat-coverage.provider.js';
 import { reconcileStripeSubscriptionProvider } from './composition/providers/use-cases/subscriptions/reconcile-stripe-subscription.provider.js';
 import {
@@ -71,6 +73,7 @@ import { StripeWebhookController } from './presentation/http/webhooks/stripe/str
     cancelBillingPlanChangeProvider,
     subscriptionMutationRecoveryWorkerProvider,
     reconcileSeatCoverageProvider,
+    migrateFreeEntitlementProvider,
     openBillingPortalProvider,
   ],
   exports: [
@@ -78,6 +81,7 @@ import { StripeWebhookController } from './presentation/http/webhooks/stripe/str
     ReadSubscriptionDetails,
     ScheduleBillingPlanChange,
     GetSubscriptionSummary,
+    MigrateFreeEntitlement,
   ],
 })
 export class PaymentsModule {}

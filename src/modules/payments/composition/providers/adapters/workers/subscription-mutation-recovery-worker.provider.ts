@@ -62,7 +62,8 @@ export const subscriptionMutationRecoveryWorkerProvider: FactoryProvider<Subscri
           ? null
           : new SweepSeatCoverage(
               {
-                renewals: (limit) => runStripeBillingScope(null, () => candidates.renewals(limit)),
+                renewals: (after, limit) =>
+                  runStripeBillingScope(null, () => candidates.renewals(after, limit)),
                 page: (after, limit) =>
                   runStripeBillingScope(null, () => candidates.page(after, limit)),
               },

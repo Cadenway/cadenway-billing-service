@@ -44,7 +44,7 @@ export const reconcileStripeCheckoutProvider: FactoryProvider<ReconcileStripeChe
       throw new Error('Stripe settlement configuration is incomplete.');
     }
     const liveMode = config.BILLING_STRIPE_WEBHOOK_MODE === 'live';
-    const { seats, storageBytes } = plans.execute();
+    const { seats, storageBytes, legacy, accepted } = plans.execute();
     const fence = new StripeEntitlementOutboxFence(
       { seatLimit: seats, storageByteLimit: storageBytes },
       new StripeEntitlementOutbox(writer),
@@ -56,9 +56,15 @@ export const reconcileStripeCheckoutProvider: FactoryProvider<ReconcileStripeChe
       seats,
       storageBytes,
       {
-        legacy: { plan: 'free', seatLimit: seats, storageByteLimit: storageBytes, version: 0 },
+        legacy: {
+          plan: 'free',
+          seatLimit: legacy.seats,
+          storageByteLimit: legacy.storageBytes,
+          version: 0,
+        },
         outbox: new SubscriptionRecordOutbox(writer),
       },
+      accepted,
     );
     return new ReconcileStripeCheckout(
       new DrizzleStripeCheckoutAttemptReader(system),
@@ -76,7 +82,11 @@ export const reconcileStripeCheckoutProvider: FactoryProvider<ReconcileStripeChe
             () => settlement.settle(input),
           ),
       },
-      { liveMode, teamPriceIds: prices, freePlanLimits: { seats, storageBytes } },
+      {
+        liveMode,
+        teamPriceIds: prices,
+        freePlanLimits: { seats, storageBytes },
+      },
       coverage === null
         ? undefined
         : (organizationId) =>

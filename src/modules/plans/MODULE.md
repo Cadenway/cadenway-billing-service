@@ -38,9 +38,9 @@ None.
 
 ## Invariants
 
-- The committed Free entitlement includes five billed seats and 2,000,000,000 bytes of storage
-  until the Free limits migration is enabled. The catalog publishes the current Free allowance of
-  ten seats and 5,000,000,000 bytes.
+- The version-zero baseline is five billed seats and 2,000,000,000 bytes. The committed Free
+  allowance is the same until `BILLING_NEW_FREE_LIMITS_ENABLED`, then ten seats and
+  5,000,000,000 bytes, which the catalog always publishes. `GetFreePlan` returns both.
 - Guest memberships are tracked separately from billed seats.
 - A Stripe Price is offered only when it is active, recurring, licensed, billed per unit every
   single month or year and in the configured Stripe mode. Its identifier is never returned.

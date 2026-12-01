@@ -55,11 +55,9 @@ export const stripeSubscriptionSnapshots = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
+  // No foreign key to the binding: an organization that never paid gets a Free snapshot when the
+  // Free limits migration commits the current allowance over its version-zero baseline.
   (table) => [
-    foreignKey({
-      columns: [table.organizationId],
-      foreignColumns: [stripeBindings.organizationId],
-    }),
     check('stripe_subscription_snapshots_plan_check', sql`${table.plan} in ('free', 'team')`),
     check(
       'stripe_subscription_snapshots_seats_check',

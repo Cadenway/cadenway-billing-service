@@ -77,6 +77,7 @@ export class DrizzleSubscriptionMutationUnitOfWork implements SubscriptionMutati
     private readonly teamSeatFloor: number,
     private readonly fence: StripeEntitlementFence,
     private readonly outbox: Pick<SubscriptionRecordOutbox, 'append'>,
+    private readonly heldFreeSeats?: number,
   ) {}
   // #endregion
 
@@ -388,7 +389,16 @@ export class DrizzleSubscriptionMutationUnitOfWork implements SubscriptionMutati
     ) {
       return entitlement;
     }
-    const seatLimit = effectiveTeamSeatLimit(quantity, this.teamSeatFloor);
+    let seatLimit = effectiveTeamSeatLimit(quantity, this.teamSeatFloor);
+    // While seat decreases are disabled, a Team limit that took over a larger Free allowance
+    // keeps it, so the quota fence never refuses the change.
+    if (
+      this.heldFreeSeats !== undefined &&
+      seatLimit < entitlement.seatLimit &&
+      entitlement.seatLimit <= this.heldFreeSeats
+    ) {
+      seatLimit = entitlement.seatLimit;
+    }
     if (seatLimit === entitlement.seatLimit) return entitlement;
     const next: BillingEntitlement = {
       plan: 'team',

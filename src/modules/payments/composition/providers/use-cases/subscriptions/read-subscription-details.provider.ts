@@ -23,8 +23,8 @@ export const getSubscriptionSummaryProvider: FactoryProvider<GetSubscriptionSumm
     return new GetSubscriptionSummary(
       new DrizzleSubscriptionRecordReader(tenant, {
         plan: 'free',
-        seatLimit: free.seats,
-        storageByteLimit: free.storageBytes,
+        seatLimit: free.legacy.seats,
+        storageByteLimit: free.legacy.storageBytes,
         version: 0,
       }),
     );
@@ -46,8 +46,8 @@ export const readSubscriptionDetailsProvider: FactoryProvider<ReadSubscriptionDe
     return new ReadSubscriptionDetails(
       new DrizzleSubscriptionRecordReader(tenant, {
         plan: 'free',
-        seatLimit: free.seats,
-        storageByteLimit: free.storageBytes,
+        seatLimit: free.legacy.seats,
+        storageByteLimit: free.legacy.storageBytes,
         version: 0,
       }),
       key === undefined

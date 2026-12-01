@@ -72,7 +72,12 @@ export class DrizzleCheckoutUnitOfWork implements CheckoutUnitOfWork {
   public constructor(
     private readonly runner: TenantTransactionRunner<DatabaseSchema>,
     private readonly dispatchKeyDigest: string,
-    private readonly freeReturnLimits?: { readonly seats: number; readonly storageBytes: number },
+    private readonly freeReturnLimits?: {
+      readonly seats: number;
+      readonly storageBytes: number;
+      readonly legacy?: { readonly seats: number; readonly storageBytes: number };
+      readonly accepted?: readonly { readonly seats: number; readonly storageBytes: number }[];
+    },
   ) {
     if (!/^[a-f0-9]{64}$/u.test(dispatchKeyDigest)) {
       throw new Error('Checkout dispatch requires a valid credential digest.');
@@ -379,8 +384,11 @@ export class DrizzleCheckoutUnitOfWork implements CheckoutUnitOfWork {
       plan === 'free' &&
       limits !== undefined &&
       stripeCustomerId.safeParse(customerId).success &&
-      Number(seats) === limits.seats &&
-      Number(storageBytes) === limits.storageBytes
+      // Any Free allowance a snapshot may carry, whatever the new-limits flag says today.
+      (limits.accepted ?? [limits, limits.legacy]).some(
+        (allowance) =>
+          Number(seats) === allowance?.seats && Number(storageBytes) === allowance.storageBytes,
+      )
     )
       return { status: 'eligible', customerId };
     return { status: 'unavailable' };
