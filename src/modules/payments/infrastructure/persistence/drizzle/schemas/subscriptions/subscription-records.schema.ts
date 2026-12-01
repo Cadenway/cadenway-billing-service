@@ -41,6 +41,7 @@ export const subscriptionRecords = pgTable(
     scheduledSeatEffectiveAt: timestamp('scheduled_seat_effective_at', { withTimezone: true }),
     scheduledPlan: text('scheduled_plan'),
     scheduledPlanEffectiveAt: timestamp('scheduled_plan_effective_at', { withTimezone: true }),
+    renewalSeatFloor: bigint('renewal_seat_floor', { mode: 'number' }),
     reservationId: uuid('reservation_id'),
     reservationOperation: text('reservation_operation'),
     reservationActorId: uuid('reservation_actor_id'),
@@ -88,6 +89,10 @@ export const subscriptionRecords = pgTable(
           and ${table.reservationProviderKey} ~ '^[!-~]{1,255}$'
           and ${table.reservationLeaseExpiresAt} is not null
           and ${table.reservationCreatedAt} is not null and ${table.reservationTarget} is not null)`,
+    ),
+    check(
+      'subscription_records_renewal_seat_floor_check',
+      sql`${table.renewalSeatFloor} is null or ${table.renewalSeatFloor} between 1 and 10000`,
     ),
     check(
       'subscription_records_generation_check',

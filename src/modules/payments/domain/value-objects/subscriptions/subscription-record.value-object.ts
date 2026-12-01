@@ -44,5 +44,11 @@ export interface SubscriptionRecord {
 
   /** Return to Free scheduled for the end of the period. */
   readonly scheduledPlanChange: { readonly plan: 'free'; readonly effectiveAt: Date } | null;
+
+  /**
+   * Quantity the owner requested for a decrease Stripe applied at the renewal, kept until Billing
+   * sets the period to the greater of it and the active seats read then. Internal to Billing.
+   */
+  readonly renewalSeatFloor?: number | null;
   // #endregion
 }

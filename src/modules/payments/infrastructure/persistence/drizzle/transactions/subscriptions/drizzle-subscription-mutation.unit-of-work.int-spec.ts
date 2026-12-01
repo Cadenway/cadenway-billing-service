@@ -22,6 +22,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { MutationClaim } from '../../../../../application/models/subscriptions/mutation-claim.model.js';
 import type { MutationRequest } from '../../../../../application/models/subscriptions/mutation-request.model.js';
 import { committedResponse } from '../../../../../application/services/subscriptions/subscription-mutation-response.service.js';
+import { decideSeatCoverage } from '../../../../../domain/policies/subscriptions/seat-coverage.policy.js';
 import { decideSeatChange } from '../../../../../domain/policies/subscriptions/subscription-mutation.policy.js';
 import { resolveMutationOutcome } from '../../../../../domain/policies/subscriptions/mutation-outcome.policy.js';
 import { syncSubscriptionRecord } from '../../../../../domain/policies/subscriptions/subscription-record-sync.policy.js';
@@ -401,6 +402,80 @@ describe('subscription mutation reservations on PostgreSQL', () => {
       status: 'replay',
       response: failure,
     });
+  });
+
+  it('raises the billed seats to the seats in use as a system change with its entitlement', async () => {
+    const organizationId = await atelierNord();
+    const reservation = await inTenant(organizationId, () =>
+      work.reserveSystem(organizationId, (state) => decideSeatCoverage(state.record, 27)),
+    );
+    if (reservation.status !== 'claimed') throw new Error('Expected a system claim.');
+    expect(reservation.claim).toMatchObject({
+      operation: null,
+      actorId: null,
+      requestId: null,
+      mutation: { kind: 'set-period-seats', quantity: 27, renewal: false },
+    });
+    expect(reservation.claim.providerKey).toMatch(/^billing_system_[0-9a-f-]{36}$/u);
+    await expect(
+      inTenant(organizationId, () =>
+        work.reserveSystem(organizationId, (state) => decideSeatCoverage(state.record, 30)),
+      ),
+    ).resolves.toEqual({ status: 'change-in-progress' });
+
+    await expect(commit(reservation.claim, 27)).resolves.toMatchObject({ version: 8 });
+    const state = await inTenant(organizationId, () =>
+      tenant.run(async ({ client }) => {
+        const snapshot = await client.query(
+          'select seats, version from stripe_subscription_snapshots where organization_id = $1',
+          [organizationId],
+        );
+        const events = await client.query(
+          `select payload from outbox_events
+           where organization_id = $1 and event_name = 'subscription.changed.v2'`,
+          [organizationId],
+        );
+        return { snapshot: snapshot.rows[0], events: events.rows };
+      }),
+    );
+    expect(state.snapshot).toEqual({ seats: '27', version: '4' });
+    expect(state.events).toMatchObject([
+      {
+        payload: {
+          actor: { type: 'system', id: 'billing-service' },
+          changes: ['seats-increased'],
+          seatQuantity: 27,
+          seatLimit: 27,
+        },
+      },
+    ]);
+  });
+
+  it('drops a spent renewal floor without a Stripe change', async () => {
+    const organizationId = await atelierNord();
+    await inTenant(organizationId, () =>
+      tenant.run(async ({ client }) => {
+        await client.query(
+          'update subscription_records set renewal_seat_floor = 20 where organization_id = $1',
+          [organizationId],
+        );
+      }),
+    );
+    await expect(
+      inTenant(organizationId, () =>
+        work.reserveSystem(organizationId, (state) => decideSeatCoverage(state.record, 25)),
+      ),
+    ).resolves.toEqual({ status: 'unchanged' });
+    const floor = await inTenant(organizationId, () =>
+      tenant.run(async ({ client }) => {
+        const result = await client.query(
+          'select renewal_seat_floor, version from subscription_records where organization_id = $1',
+          [organizationId],
+        );
+        return result.rows[0];
+      }),
+    );
+    expect(floor).toEqual({ renewal_seat_floor: null, version: '7' });
   });
 
   it('creates the record of an earlier Team customer once, from the Stripe read', async () => {

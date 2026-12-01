@@ -35,6 +35,19 @@ export interface SubscriptionMutationUnitOfWork {
   ) => Promise<MutationReservation>;
 
   /**
+   * Reserves the record for a Billing system change (seat coverage), without idempotency
+   * record: the provider key derives from the reservation. A held record answers
+   * `change-in-progress`; no change answers `unchanged` and drops a spent renewal floor.
+   */
+  readonly reserveSystem: (
+    organizationId: string,
+    decide: (state: CommittedSubscription) => MutationDecision,
+  ) => Promise<
+    | { readonly status: 'claimed'; readonly claim: MutationClaim }
+    | { readonly status: 'unchanged' | 'change-in-progress' | 'unavailable' }
+  >;
+
+  /**
    * Commits the next record, the entitlement and its events when they change, the response and
    * the resolution of the reservation, only while the claim's generation still holds it.
    * Returns `null` when the claim was fenced out.

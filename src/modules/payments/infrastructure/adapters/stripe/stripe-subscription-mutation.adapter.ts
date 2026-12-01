@@ -136,7 +136,24 @@ export function createStripeSubscriptionMutationProvider(
         );
         return;
       }
-      case 'schedule-seat-decrease': {
+      case 'set-period-seats': {
+        const current = await readSubscription(mutation.subscriptionId, deadline);
+        const seat = singleItem(current.items);
+        await call(deadline, () =>
+          stripe.subscriptions.update(
+            mutation.subscriptionId,
+            {
+              items: [{ id: seat.id, quantity: mutation.quantity }],
+              proration_behavior: 'always_invoice',
+              proration_date: mutation.prorateFrom,
+            },
+            options('period-seats'),
+          ),
+        );
+        return;
+      }
+      case 'schedule-seat-decrease':
+      case 'adjust-seat-decrease': {
         const scheduleId =
           mutation.scheduleId ??
           schedule.parse(

@@ -23,6 +23,7 @@ import {
   getSubscriptionSummaryProvider,
   readSubscriptionDetailsProvider,
 } from './composition/providers/use-cases/subscriptions/read-subscription-details.provider.js';
+import { reconcileSeatCoverageProvider } from './composition/providers/use-cases/subscriptions/reconcile-seat-coverage.provider.js';
 import { reconcileStripeSubscriptionProvider } from './composition/providers/use-cases/subscriptions/reconcile-stripe-subscription.provider.js';
 import {
   cancelBillingPlanChangeProvider,
@@ -69,6 +70,7 @@ import { StripeWebhookController } from './presentation/http/webhooks/stripe/str
     scheduleBillingPlanChangeProvider,
     cancelBillingPlanChangeProvider,
     subscriptionMutationRecoveryWorkerProvider,
+    reconcileSeatCoverageProvider,
     openBillingPortalProvider,
   ],
   exports: [

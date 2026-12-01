@@ -60,6 +60,9 @@ Migration `0009_stripe_webhook_inbox.sql` adds the inbox with forced RLS and a d
 index. A worker-only system scope can claim pending rows. Other writes use the resolved tenant.
 Migration `0010_stripe_checkout_customer.sql` adds the customer ID to the immutable Checkout
 request. The value is nullable for earlier reservations and initial purchases.
+Migration `0016_subscription_renewal_floor.sql` adds the nullable requested quantity of a
+decrease Stripe applied at the renewal, kept until Billing sets the renewed period from the active
+seats; the previous binary ignores it.
 Migration `0014_stripe_checkout_interval.sql` adds the nullable requested interval to the
 Checkout reservation; `null` is the configured Checkout price, as for earlier reservations.
 Migration `0013_subscription_records.sql` adds both subscription tables with forced tenant RLS
@@ -161,6 +164,14 @@ None.
   decrease adds or replaces the schedule phase that starts at the renewal, without proration,
   with the greater of the requested quantity and the seats in use. The current quantity removes
   a scheduled decrease. A quantity below the active seats Organization reports is refused.
+- Seat coverage (`Seat coverage` of the internal contract): Billing never bills a Team period for
+  fewer seats than Organization reports active. Every recovery pass, and right after a settled
+  Checkout, it reads the active seats of a bounded page of Team records (cursor that wraps
+  around, renewals first) and, through the mutation protocol with the system actor: sets the
+  period after an applied decrease to the greater of the requested quantity and the active seats,
+  prorated from its start (raise or credit); raises the quantity to the seats in use, prorated
+  from the start of the period (`seats-increased`); and moves a pending decrease's renewal phase
+  to the greater of the request and the seats in use (`seat-decrease-adjusted`).
 - On Team the seat limit is the billed quantity with the Free seats as floor until
   `BILLING_SEAT_DECREASE_ENABLED`, then the quantity itself; a lower Team limit is published only
   with that flag.

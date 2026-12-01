@@ -31,6 +31,7 @@ export function resolveMutationOutcome(
   let scheduledSeatChange = record.scheduledSeatChange;
   let scheduledPlanChange = record.scheduledPlanChange;
   let scheduleId = record.scheduleId;
+  let renewalSeatFloor = record.renewalSeatFloor ?? null;
 
   switch (mutation.kind) {
     case 'increase-seats':
@@ -42,7 +43,19 @@ export function resolveMutationOutcome(
       scheduledSeatChange = null;
       scheduleId = observed.scheduleId;
       break;
+    case 'set-period-seats':
+      if (item.quantity !== mutation.quantity) return { kind: 'absent' };
+      if (record.seatQuantity !== null && item.quantity > record.seatQuantity) {
+        changes.push('seats-increased');
+      } else if (record.seatQuantity !== null && item.quantity < record.seatQuantity) {
+        changes.push('seats-decreased');
+      } else {
+        changes.push('reconciled');
+      }
+      renewalSeatFloor = mutation.renewal ? null : renewalSeatFloor;
+      break;
     case 'schedule-seat-decrease':
+    case 'adjust-seat-decrease':
       if (
         observed.scheduleId === null ||
         observed.renewalPhaseQuantity !== mutation.quantity ||
@@ -50,7 +63,11 @@ export function resolveMutationOutcome(
       ) {
         return { kind: 'absent' };
       }
-      changes.push('seat-decrease-scheduled');
+      changes.push(
+        mutation.kind === 'adjust-seat-decrease'
+          ? 'seat-decrease-adjusted'
+          : 'seat-decrease-scheduled',
+      );
       scheduleId = observed.scheduleId;
       scheduledSeatChange = {
         requestedQuantity: mutation.requestedQuantity,
@@ -111,6 +128,7 @@ export function resolveMutationOutcome(
       scheduleId,
       scheduledSeatChange,
       scheduledPlanChange,
+      renewalSeatFloor,
     },
   };
 }

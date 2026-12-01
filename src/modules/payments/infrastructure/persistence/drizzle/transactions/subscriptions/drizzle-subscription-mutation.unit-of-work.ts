@@ -189,6 +189,48 @@ export class DrizzleSubscriptionMutationUnitOfWork implements SubscriptionMutati
     });
   }
 
+  /** Reserves the record for a system change; the provider key derives from the reservation. */
+  public async reserveSystem(
+    organizationId: string,
+    decide: Parameters<SubscriptionMutationUnitOfWork['reserveSystem']>[1],
+  ): ReturnType<SubscriptionMutationUnitOfWork['reserveSystem']> {
+    assertNoActiveTransaction();
+    return this.tenant.run(async (scope) => {
+      this.assertTenant(scope, organizationId);
+      const locked = await lockSubscription(scope, organizationId, this.legacy);
+      if (!locked?.exists) return { status: 'unavailable' };
+      if (locked.reservation?.reservation_id != null) return { status: 'change-in-progress' };
+      const decision = decide(locked.state);
+      if (decision.kind !== 'mutate') {
+        if ((locked.state.record.renewalSeatFloor ?? null) !== null) {
+          await scope.client.query(
+            `update subscription_records set renewal_seat_floor = null, updated_at = clock_timestamp()
+             where organization_id = $1`,
+            [organizationId],
+          );
+        }
+        return { status: 'unchanged' };
+      }
+      const reserved = await scope.client.query(
+        `update subscription_records
+         set reservation_id = generated.id, reservation_operation = 'system',
+             reservation_actor_id = null, reservation_request_id = null,
+             reservation_target = $2::jsonb,
+             reservation_provider_key = 'billing_system_' || generated.id::text,
+             reservation_lease_expires_at = clock_timestamp() + interval '${leaseInterval}',
+             reservation_created_at = clock_timestamp(),
+             reservation_generation = reservation_generation + 1, updated_at = clock_timestamp()
+         from (select uuidv7() as id) generated
+         where organization_id = $1 and reservation_id is null
+         returning reservation_id`,
+        [organizationId, JSON.stringify(decision.mutation)],
+      );
+      if (reserved.rows.length !== 1) return { status: 'change-in-progress' };
+      const claim = await this.readClaim(scope, organizationId, locked);
+      return claim === null ? { status: 'unavailable' } : { status: 'claimed', claim };
+    });
+  }
+
   /** Commits the outcome under the claim's generation, with the entitlement when seats grew. */
   public async commit(
     claim: MutationClaim,

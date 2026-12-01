@@ -130,6 +130,35 @@ describe('Stripe subscription mutation provider', () => {
     );
   });
 
+  it('covers the seats in use with prorations from the start of the period', async () => {
+    sdk.retrieve.mockResolvedValue(subscription);
+    sdk.update.mockResolvedValue({});
+
+    await expect(
+      provider().apply({
+        mutation: {
+          kind: 'set-period-seats',
+          subscriptionId: 'sub_atelier_nord',
+          quantity: 27,
+          seatsInUse: 27,
+          prorateFrom: periodStart,
+          renewal: false,
+        },
+        providerKey: 'billing_system_reservation',
+        deadline,
+      }),
+    ).resolves.toBe('applied');
+    expect(sdk.update).toHaveBeenCalledExactlyOnceWith(
+      'sub_atelier_nord',
+      {
+        items: [{ id: 'si_atelier', quantity: 27 }],
+        proration_behavior: 'always_invoice',
+        proration_date: periodStart,
+      },
+      { idempotencyKey: 'billing_system_reservation:period-seats' },
+    );
+  });
+
   it('separates a definite refusal from an uncertain outcome', async () => {
     const mutation = { kind: 'cancel-free-return', subscriptionId: 'sub_atelier_nord' } as const;
     sdk.update.mockRejectedValueOnce(new sdk.StripeError(400));

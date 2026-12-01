@@ -24,6 +24,7 @@ export const subscriptionRecordRow = z.object({
   scheduled_seat_effective_at: z.date().nullable(),
   scheduled_plan: z.literal('free').nullable(),
   scheduled_plan_effective_at: z.date().nullable(),
+  renewal_seat_floor: nullableCount.optional(),
 });
 
 /** Maps a record row to the domain record; the columns' checks keep the pairs consistent. */
@@ -67,10 +68,11 @@ export function toSubscriptionRecord(
       row.scheduled_plan === null || row.scheduled_plan_effective_at === null
         ? null
         : { plan: row.scheduled_plan, effectiveAt: row.scheduled_plan_effective_at },
+    renewalSeatFloor: row.renewal_seat_floor ?? null,
   };
 }
 
-/** Parameters `$2` to `$17` of a record write, in column order. */
+/** Parameters `$2` to `$18` of a record write, in column order. */
 export function recordParameters(record: SubscriptionRecord): readonly unknown[] {
   return [
     record.version,
@@ -89,5 +91,6 @@ export function recordParameters(record: SubscriptionRecord): readonly unknown[]
     record.scheduledSeatChange?.effectiveAt ?? null,
     record.scheduledPlanChange?.plan ?? null,
     record.scheduledPlanChange?.effectiveAt ?? null,
+    record.renewalSeatFloor ?? null,
   ];
 }

@@ -9,6 +9,7 @@ import type { FactoryProvider } from '@nestjs/common';
 
 import type { AppConfig } from '../../../../../../config/app-config.js';
 import { GetFreePlan } from '../../../../../plans/public/limits/get-free-plan.js';
+import { ReconcileSeatCoverage } from '../../../../application/use-cases/commands/subscriptions/reconcile-seat-coverage/reconcile-seat-coverage.use-case.js';
 import { ReconcileStripeCheckout } from '../../../../application/use-cases/commands/checkout/reconcile-stripe-checkout/reconcile-stripe-checkout.use-case.js';
 import { createStripeCheckoutSessionReader } from '../../../../infrastructure/adapters/stripe/stripe-checkout-provider.adapter.js';
 import { createStripeSubscriptionProvider } from '../../../../infrastructure/adapters/stripe/stripe-subscription-provider.adapter.js';
@@ -21,13 +22,21 @@ import { StripeEntitlementOutboxFence } from '../../../../infrastructure/persist
 /** Reconciles Stripe Checkout using canonical reads and tenant-owned settlement. */
 export const reconcileStripeCheckoutProvider: FactoryProvider<ReconcileStripeCheckout | null> = {
   provide: ReconcileStripeCheckout,
-  inject: [CONFIG, SystemTransactionRunner, TenantTransactionRunner, GetFreePlan, OutboxWriter],
+  inject: [
+    CONFIG,
+    SystemTransactionRunner,
+    TenantTransactionRunner,
+    GetFreePlan,
+    OutboxWriter,
+    ReconcileSeatCoverage,
+  ],
   useFactory: (
     config: AppConfig,
     system: SystemTransactionRunner<DatabaseSchema>,
     tenant: TenantTransactionRunner<DatabaseSchema>,
     plans: GetFreePlan,
     writer: OutboxWriter,
+    coverage: ReconcileSeatCoverage | null,
   ): ReconcileStripeCheckout | null => {
     if (!config.BILLING_STRIPE_SETTLEMENT_ENABLED) return null;
     const { BILLING_STRIPE_API_KEY: key, BILLING_STRIPE_TEAM_PRICE_IDS: prices } = config;
@@ -68,6 +77,18 @@ export const reconcileStripeCheckoutProvider: FactoryProvider<ReconcileStripeChe
           ),
       },
       { liveMode, teamPriceIds: prices, freePlanLimits: { seats, storageBytes } },
+      coverage === null
+        ? undefined
+        : (organizationId) =>
+            runWithOrganizationContext(
+              {
+                organizationId,
+                actor: { type: 'system', id: 'billing-service' },
+                role: null,
+                scopes: [],
+              },
+              () => coverage.execute({ organizationId }),
+            ),
     );
   },
 };

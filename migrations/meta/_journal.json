@@ -113,6 +113,13 @@
       "when": 1796155221835,
       "tag": "0015_sales_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796159718767,
+      "tag": "0016_subscription_renewal_floor",
+      "breakpoints": true
     }
   ]
 }

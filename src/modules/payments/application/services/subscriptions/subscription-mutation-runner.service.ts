@@ -81,6 +81,21 @@ export class SubscriptionMutationRunner {
     return this.settle(reservation);
   }
 
+  /**
+   * Runs a Billing system change (seat coverage) under the same reservation protocol, with the
+   * Billing system actor; a held record is left to its holder and retried by the next pass.
+   */
+  public async runSystem(
+    organizationId: string,
+    decide: (state: CommittedSubscription) => MutationDecision,
+  ): Promise<'applied' | 'unchanged' | 'deferred'> {
+    const reservation = await this.work.reserveSystem(organizationId, decide);
+    if (reservation.status === 'unchanged') return 'unchanged';
+    if (reservation.status !== 'claimed') return 'deferred';
+    const response = await this.execute(reservation.claim);
+    return response.kind === 'ok' ? 'applied' : 'deferred';
+  }
+
   /** Recovers a reservation whose lease expired, as the recovery worker does. */
   public async recover(organizationId: string, reservationId: string): Promise<MutationResponse> {
     const claim = await this.work.recover(organizationId, reservationId);

@@ -83,6 +83,7 @@ function store(
   return {
     resume: vi.fn().mockResolvedValue({ status: 'new' }),
     reserve: vi.fn().mockResolvedValue({ status: 'claimed', claim }),
+    reserveSystem: vi.fn().mockResolvedValue({ status: 'claimed', claim }),
     commit: vi.fn<SubscriptionMutationUnitOfWork['commit']>((_claim, outcome, respond) =>
       Promise.resolve(
         respond({ record: outcome.record, entitlement: { ...entitlement, seatLimit: 27 } }),
@@ -218,6 +219,20 @@ describe('SubscriptionMutationRunner', () => {
     expect(ensure).toHaveBeenCalledExactlyOnceWith(claim.organizationId);
     expect(work.reserve).toHaveBeenCalledTimes(2);
     expect(result).toMatchObject({ status: 'response', response: { kind: 'ok', version: 8 } });
+  });
+
+  it('runs seat coverage as a system change and leaves a held record to its holder', async () => {
+    const work = store();
+    const runner = new SubscriptionMutationRunner(work, stripe('applied'), () => now);
+    const decide = vi.fn();
+
+    await expect(runner.runSystem(claim.organizationId, decide)).resolves.toBe('applied');
+    expect(work.reserveSystem).toHaveBeenCalledWith(claim.organizationId, decide);
+
+    vi.mocked(work.reserveSystem).mockResolvedValue({ status: 'change-in-progress' });
+    await expect(runner.runSystem(claim.organizationId, decide)).resolves.toBe('deferred');
+    vi.mocked(work.reserveSystem).mockResolvedValue({ status: 'unchanged' });
+    await expect(runner.runSystem(claim.organizationId, decide)).resolves.toBe('unchanged');
   });
 
   it('keeps a refused partial change reserved when Stripe cannot be read back', async () => {

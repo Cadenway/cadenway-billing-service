@@ -51,8 +51,11 @@ export function syncSubscriptionRecord(
       previous.billingPeriod !== null &&
       previous.billingPeriod.start.getTime() !== item.periodStart.getTime();
     let scheduledSeatChange = previous.scheduledSeatChange;
+    let renewalSeatFloor = previous.renewalSeatFloor ?? null;
     if (scheduledSeatChange !== null) {
       if (renewed && item.periodStart.getTime() >= scheduledSeatChange.effectiveAt.getTime()) {
+        // Billing sets the new period to max(requested, active seats) once it reads them.
+        renewalSeatFloor = scheduledSeatChange.requestedQuantity;
         scheduledSeatChange = null;
       } else if (observed.renewalPhaseQuantity === null) {
         scheduledSeatChange = null;
@@ -83,6 +86,7 @@ export function syncSubscriptionRecord(
       scheduleId: observed.scheduleId,
       scheduledSeatChange,
       scheduledPlanChange,
+      renewalSeatFloor,
     };
     if (renewed) changes.push('renewed');
     if (previous.seatQuantity !== null && item.quantity > previous.seatQuantity) {

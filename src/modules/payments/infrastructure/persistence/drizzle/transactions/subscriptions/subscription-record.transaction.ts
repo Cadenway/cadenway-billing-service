@@ -134,8 +134,8 @@ export async function writeSubscriptionRecord(
     `insert into subscription_records (organization_id, version, plan, status, price_id,
        price_interval, price_unit_amount, price_currency, period_start, period_end, seat_quantity,
        schedule_id, scheduled_seat_requested, scheduled_seat_quantity, scheduled_seat_effective_at,
-       scheduled_plan, scheduled_plan_effective_at)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+       scheduled_plan, scheduled_plan_effective_at, renewal_seat_floor)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
      on conflict (organization_id) do update set version = excluded.version, plan = excluded.plan,
        status = excluded.status, price_id = excluded.price_id,
        price_interval = excluded.price_interval, price_unit_amount = excluded.price_unit_amount,
@@ -147,6 +147,7 @@ export async function writeSubscriptionRecord(
        scheduled_seat_effective_at = excluded.scheduled_seat_effective_at,
        scheduled_plan = excluded.scheduled_plan,
        scheduled_plan_effective_at = excluded.scheduled_plan_effective_at,
+       renewal_seat_floor = excluded.renewal_seat_floor,
        reservation_id = null, reservation_operation = null, reservation_actor_id = null,
        reservation_request_id = null, reservation_target = null, reservation_provider_key = null,
        reservation_lease_expires_at = null, reservation_created_at = null,

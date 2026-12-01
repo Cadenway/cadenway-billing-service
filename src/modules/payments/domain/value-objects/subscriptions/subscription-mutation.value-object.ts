@@ -26,6 +26,31 @@ export type SubscriptionMutation =
       readonly renewalAt: number;
     }
   | {
+      /** Moves the renewal phase of a scheduled decrease to follow the seats in use. */
+      readonly kind: 'adjust-seat-decrease';
+      readonly subscriptionId: string;
+      readonly scheduleId: string;
+      readonly priceId: string;
+      readonly interval: 'month' | 'year';
+      readonly currentQuantity: number;
+      readonly requestedQuantity: number;
+      readonly quantity: number;
+      readonly seatsInUse: number;
+      readonly renewalAt: number;
+    }
+  | {
+      /**
+       * Sets the quantity of the current period, prorated from its start: a raise to the seats
+       * in use (seat coverage) or the renewal quantity of an applied decrease.
+       */
+      readonly kind: 'set-period-seats';
+      readonly subscriptionId: string;
+      readonly quantity: number;
+      readonly seatsInUse: number;
+      readonly prorateFrom: number;
+      readonly renewal: boolean;
+    }
+  | {
       /** Removes the schedule phase of a scheduled decrease. */
       readonly kind: 'cancel-seat-decrease';
       readonly subscriptionId: string;
