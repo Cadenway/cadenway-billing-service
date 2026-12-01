@@ -29,6 +29,7 @@ import { syncSubscriptionRecord } from '../../../../../domain/policies/subscript
 import type { ObservedSubscription } from '../../../../../domain/value-objects/subscriptions/observed-subscription.value-object.js';
 import { StripeEntitlementOutbox } from '../../../../messaging/outbox/subscriptions/stripe-entitlement-outbox.adapter.js';
 import { SubscriptionRecordOutbox } from '../../../../messaging/outbox/subscriptions/subscription-record-outbox.adapter.js';
+import { DrizzleSeatCoverageCandidates } from '../../repositories/subscriptions/drizzle-seat-coverage-candidates.repository.js';
 import { DrizzleSubscriptionMutationUnitOfWork } from './drizzle-subscription-mutation.unit-of-work.js';
 import { DrizzleSubscriptionRecordBackfill } from './drizzle-subscription-record-backfill.transaction.js';
 import { StripeEntitlementOutboxFence } from './stripe-entitlement-outbox-fence.transaction.js';
@@ -576,6 +577,34 @@ describe('subscription mutation reservations on PostgreSQL', () => {
         payload: { seatQuantity: 26, seatLimit: 26, entitlementVersion: 4 },
       },
     ]);
+  });
+
+  it('queues only adjustable renewal floors for seat coverage', async () => {
+    const active = await atelierNord();
+    const pastDue = await atelierNord();
+    for (const [organizationId, status] of [
+      [active, 'active'],
+      [pastDue, 'past-due'],
+    ] as const) {
+      await inTenant(organizationId, () =>
+        tenant.run(async ({ client }) => {
+          await client.query(
+            `update subscription_records set renewal_seat_floor = 18, status = $2
+             where organization_id = $1`,
+            [organizationId, status],
+          );
+        }),
+      );
+    }
+    const candidates = new DrizzleSeatCoverageCandidates(
+      new SystemTransactionRunner<DatabaseSchema>(application ?? fail()),
+    );
+    const queued = await runWithOrganizationContext(context(null), () =>
+      candidates.renewals(null, 1_000),
+    );
+
+    expect(queued).toContain(active);
+    expect(queued).not.toContain(pastDue);
   });
 
   it('creates the record of an earlier Team customer once, from the Stripe read', async () => {
