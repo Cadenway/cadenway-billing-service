@@ -187,8 +187,10 @@ transaction with a 30-second timeout under a three-minute lease, never start a c
 than 35 seconds of lease left, then commit the record, the entitlement when the seats grew, both
 events and the stored response under the record lock only while their generation still holds the
 reservation. A definite Stripe refusal can follow a successful step (a schedule released or
-created), so Billing reads the subscription and its schedule back, commits what Stripe shows,
-then resolves the reservation and fails the request; without that read the reservation stays
+created), so Billing reads the subscription and its schedule back, commits what Stripe shows
+(seats move the entitlement and `subscription.changed.v1` through the quota fence, exactly as a
+committed change; a refused fence keeps the reservation), then resolves the reservation and fails
+the request; without that read the reservation stays
 for recovery. An uncertain outcome keeps it and answers 503. A retry with the same key after the lease expired,
 or the recovery worker every 30 seconds, claims it (generation plus one, renewed lease), resends
 within 23 hours of its creation and otherwise commits only what a Stripe read proves.

@@ -253,49 +253,14 @@ export class DrizzleSubscriptionMutationUnitOfWork implements SubscriptionMutati
       const locked = await lockSubscription(scope, organizationId, this.legacy);
       if (locked === null || !this.holds(locked, claim)) return null;
 
-      let entitlement = locked.state.entitlement;
-      const quantity = outcome.record.seatQuantity;
-      if (
-        outcome.seatQuantityChanged &&
-        outcome.record.plan === 'team' &&
-        entitlement.plan === 'team' &&
-        quantity !== null
-      ) {
-        const seatLimit = effectiveTeamSeatLimit(quantity, this.teamSeatFloor);
-        if (seatLimit !== entitlement.seatLimit) {
-          const next: BillingEntitlement = {
-            plan: 'team',
-            seatLimit,
-            storageByteLimit: entitlement.storageByteLimit,
-            version: entitlement.version + 1,
-          };
-          const authorized = await this.fence.authorizeChange(
-            scope,
-            organizationId,
-            {
-              kind: 'apply',
-              plan: 'team',
-              limits: { seats: entitlement.seatLimit, storageBytes: entitlement.storageByteLimit },
-              scheduledCancellation: outcome.record.scheduledPlanChange !== null,
-            },
-            {
-              kind: 'apply',
-              plan: 'team',
-              limits: { seats: seatLimit, storageBytes: next.storageByteLimit },
-              scheduledCancellation: outcome.record.scheduledPlanChange !== null,
-            },
-            next.version,
-          );
-          if (!authorized) return null;
-          await writeEntitlementSnapshot(
-            scope,
-            organizationId,
-            next,
-            outcome.record.scheduledPlanChange !== null,
-          );
-          entitlement = next;
-        }
-      }
+      const entitlement = await this.commitEntitlement(
+        scope,
+        organizationId,
+        locked,
+        outcome.record,
+        outcome.seatQuantityChanged,
+      );
+      if (entitlement === null) return null;
       await writeSubscriptionRecord(scope, organizationId, outcome.record);
       const state: CommittedSubscription = { record: outcome.record, entitlement };
       await this.outbox.append(scope, organizationId, claim.actorId, state, outcome.changes);
@@ -317,16 +282,28 @@ export class DrizzleSubscriptionMutationUnitOfWork implements SubscriptionMutati
     return this.tenant.run(async (scope) => {
       const { organizationId } = claim;
       this.assertTenant(scope, organizationId);
+      // Same lock order as every entitlement writer: the entitlement, then the record.
+      await lockBillingEntitlement(scope, organizationId, 'exclusive');
       const locked = await lockSubscription(scope, organizationId, this.legacy);
       if (locked === null || !this.holds(locked, claim)) return false;
       if (observed?.record.version === locked.state.record.version + 1) {
+        // The observed seats move the entitlement and v1 exactly as a committed change does;
+        // when the quota fence refuses, the reservation stays for recovery.
+        const entitlement = await this.commitEntitlement(
+          scope,
+          organizationId,
+          locked,
+          observed.record,
+          observed.record.seatQuantity !== locked.state.record.seatQuantity,
+        );
+        if (entitlement === null) return false;
         // The record write also resolves the reservation.
         await writeSubscriptionRecord(scope, organizationId, observed.record);
         await this.outbox.append(
           scope,
           organizationId,
           claim.actorId,
-          { record: observed.record, entitlement: locked.state.entitlement },
+          { record: observed.record, entitlement },
           observed.changes,
         );
         if (claim.requestId !== null) {
@@ -389,8 +366,60 @@ export class DrizzleSubscriptionMutationUnitOfWork implements SubscriptionMutati
     });
   }
 
-  /** Maps a live idempotency record to its answer, resuming an abandoned holder. */
-  private async answerExisting(
+  /**
+   * Moves the Team entitlement to the seat limit of a committed record quantity, through the quota
+   * fence that appends `subscription.changed.v1`. Returns the entitlement in force afterwards, or
+   * `null` when the fence refuses so the caller commits nothing.
+   */
+  private async commitEntitlement(
+    scope: TransactionScope<DatabaseSchema>,
+    organizationId: string,
+    locked: LockedSubscription,
+    record: MutationClaim['state']['record'],
+    seatQuantityChanged: boolean,
+  ): Promise<BillingEntitlement | null> {
+    const entitlement = locked.state.entitlement;
+    const quantity = record.seatQuantity;
+    if (
+      !seatQuantityChanged ||
+      record.plan !== 'team' ||
+      entitlement.plan !== 'team' ||
+      quantity === null
+    ) {
+      return entitlement;
+    }
+    const seatLimit = effectiveTeamSeatLimit(quantity, this.teamSeatFloor);
+    if (seatLimit === entitlement.seatLimit) return entitlement;
+    const next: BillingEntitlement = {
+      plan: 'team',
+      seatLimit,
+      storageByteLimit: entitlement.storageByteLimit,
+      version: entitlement.version + 1,
+    };
+    const scheduledCancellation = record.scheduledPlanChange !== null;
+    const authorized = await this.fence.authorizeChange(
+      scope,
+      organizationId,
+      {
+        kind: 'apply',
+        plan: 'team',
+        limits: { seats: entitlement.seatLimit, storageBytes: entitlement.storageByteLimit },
+        scheduledCancellation,
+      },
+      {
+        kind: 'apply',
+        plan: 'team',
+        limits: { seats: seatLimit, storageBytes: next.storageByteLimit },
+        scheduledCancellation,
+      },
+      next.version,
+    );
+    if (!authorized) return null;
+    await writeEntitlementSnapshot(scope, organizationId, next, scheduledCancellation);
+    return next;
+  }
+
+  /** Maps a live idempotency record to its answer, resuming an abandoned holder. */ private async answerExisting(
     scope: TransactionScope<DatabaseSchema>,
     request: MutationRequest,
     existing: RequestRow,

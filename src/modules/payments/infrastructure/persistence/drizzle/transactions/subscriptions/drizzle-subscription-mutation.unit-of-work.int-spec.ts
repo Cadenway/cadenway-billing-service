@@ -534,6 +534,50 @@ describe('subscription mutation reservations on PostgreSQL', () => {
     expect(row).toEqual({ seat_quantity: '27', renewal_seat_floor: null });
   });
 
+  it('moves the entitlement and v1 when a resolution commits seats Stripe applied', async () => {
+    const organizationId = await atelierNord();
+    const reservation = await reserve(seats(organizationId, 'seats-27', 27), 27);
+    if (reservation.status !== 'claimed') throw new Error('Expected a claim.');
+    const sync = syncSubscriptionRecord(
+      reservation.claim.state.record,
+      observed(organizationId, 26),
+      'team',
+    );
+    if (sync === null) throw new Error('Expected Stripe to show other seats.');
+    const failure = { kind: 'problem', status: 503, code: 'billing.unavailable' } as const;
+
+    await expect(
+      inTenant(organizationId, () => work.resolve(reservation.claim, failure, sync)),
+    ).resolves.toBe(true);
+    const state = await inTenant(organizationId, () =>
+      tenant.run(async ({ client }) => {
+        const snapshot = await client.query(
+          'select seats, version from stripe_subscription_snapshots where organization_id = $1',
+          [organizationId],
+        );
+        const record = await client.query(
+          'select seat_quantity, reservation_id from subscription_records where organization_id = $1',
+          [organizationId],
+        );
+        const events = await client.query(
+          `select event_name, payload from outbox_events where organization_id = $1
+           order by event_name`,
+          [organizationId],
+        );
+        return { snapshot: snapshot.rows[0], record: record.rows[0], events: events.rows };
+      }),
+    );
+    expect(state.snapshot).toEqual({ seats: '26', version: '4' });
+    expect(state.record).toEqual({ seat_quantity: '26', reservation_id: null });
+    expect(state.events).toMatchObject([
+      { event_name: 'subscription.changed.v1', payload: { seatLimit: 26, version: 4 } },
+      {
+        event_name: 'subscription.changed.v2',
+        payload: { seatQuantity: 26, seatLimit: 26, entitlementVersion: 4 },
+      },
+    ]);
+  });
+
   it('creates the record of an earlier Team customer once, from the Stripe read', async () => {
     const organizationId = randomUUID();
     const suffix = organizationId.replaceAll('-', '');
