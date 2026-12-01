@@ -18,14 +18,16 @@ export class ScheduleReturnToFree {
   // #endregion
 
   // #region Methods
-  /** Reads the storage in use, then schedules under the subscription mutation reservation. */
-  public async execute(input: ScheduleReturnToFreeInput): Promise<PlanChangeResult> {
-    const totals = await this.usage.read(input.organizationId);
-    if (totals === null) return { status: 'unavailable' };
+  /**
+   * Schedules under the subscription mutation reservation; the storage in use is read only when
+   * the key is new, so a replay answers even while the usage baseline is unavailable.
+   */
+  public execute(input: ScheduleReturnToFreeInput): Promise<PlanChangeResult> {
     return this.scheduler.schedule({
       ...input,
       plan: 'free',
-      storageBytesUsed: totals.storageBytes,
+      readStorageBytesUsed: async () =>
+        (await this.usage.read(input.organizationId))?.storageBytes ?? null,
     });
   }
   // #endregion

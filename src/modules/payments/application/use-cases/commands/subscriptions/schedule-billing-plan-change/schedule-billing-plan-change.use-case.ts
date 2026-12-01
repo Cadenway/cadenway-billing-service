@@ -34,15 +34,24 @@ export class ScheduleBillingPlanChange {
         body: JSON.stringify({ plan: input.plan }),
         ifMatch: input.ifMatch,
       },
-      () => this.seats.read(input.organizationId),
-      (state, _checkoutPending, seatsInUse) =>
+      // Usage is read for a new key only, so a replay never depends on its availability.
+      async () => {
+        const [seatsInUse, storageBytesUsed] = await Promise.all([
+          this.seats.read(input.organizationId),
+          input.readStorageBytesUsed(),
+        ]);
+        return seatsInUse === null || storageBytesUsed === null
+          ? null
+          : { seatsInUse, storageBytesUsed };
+      },
+      (state, _checkoutPending, usage) =>
         decidePlanChange(state.record, {
           returnEnabled: this.settings.returnEnabled,
-          seatsInUse,
-          storageBytesUsed: input.storageBytesUsed,
+          seatsInUse: usage.seatsInUse,
+          storageBytesUsed: usage.storageBytesUsed,
           freeLimits: this.settings.freeLimits,
         }),
-      (seatsInUse) => seatsInUse,
+      (usage) => usage.seatsInUse,
     );
   }
   // #endregion

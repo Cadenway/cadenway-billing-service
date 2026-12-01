@@ -16,7 +16,8 @@ export interface PlanChangeRequest {
   /** Target plan. */
   readonly plan: 'free';
 
-  /** Verified ready attachment bytes. */
-  readonly storageBytesUsed: number;
+  /** Reads the verified ready attachment bytes, for a new key only; 
+ull when unavailable. */
+  readonly readStorageBytesUsed: () => Promise<number | null>;
   // #endregion
 }

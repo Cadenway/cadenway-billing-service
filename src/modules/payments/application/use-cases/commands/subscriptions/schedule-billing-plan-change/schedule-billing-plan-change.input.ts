@@ -16,7 +16,11 @@ export interface ScheduleBillingPlanChangeInput {
   /** Target plan; only `free` is offered in self-service. */
   readonly plan: 'free';
 
-  /** Verified ready attachment bytes from Billing's usage measurement. */
-  readonly storageBytesUsed: number;
+  /**
+   * Reads the verified ready attachment bytes from Billing's usage measurement, for a new key
+   * only; 
+ull when the usage baseline is unavailable.
+   */
+  readonly readStorageBytesUsed: () => Promise<number | null>;
   // #endregion
 }
