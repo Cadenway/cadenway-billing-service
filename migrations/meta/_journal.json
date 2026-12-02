@@ -134,6 +134,27 @@
       "when": 1796163089862,
       "tag": "0018_free_snapshot_without_binding",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796173458533,
+      "tag": "0019_monthly_usage_counters",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796174128414,
+      "tag": "0020_metering_consumer_identity",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1796175491299,
+      "tag": "0021_metering_generations",
+      "breakpoints": true
     }
   ]
 }

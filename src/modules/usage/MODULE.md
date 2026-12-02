@@ -2,9 +2,11 @@
 
 ## Purpose
 
-Measures billed seats, guests and storage bytes. Its domain checks prospective usage against a
+Measures billed seats, guests and storage bytes, and counts public API calls and automation runs per
+UTC calendar month. Its domain checks prospective usage against a
 supplied limit and detects when observed usage crosses the notification threshold. Organization owns
-memberships and Storage owns attachments.
+memberships, Storage owns attachments, the API gateway meters API calls and Automation records
+executions.
 
 ## Public entry points
 
@@ -23,8 +25,16 @@ memberships and Storage owns attachments.
   attachment per generation. Its foreign key scopes the row to the same organization.
 - `usage_threshold_intents` holds the latest pending threshold crossing per organization and
   metric, scoped to the generation that observed the crossing.
+- `usage_period_counters` holds the API calls and automation runs counted per organization, metric,
+  UTC month (`period_start`, midnight UTC on the first day) and metering generation
+  (`generation_start`), with a version bumped by each increment. No row is deleted when a new
+  generation starts.
+- `usage_metering_starts` holds, per metric, the current metering generation: the broker creation
+  time of the durable that delivers it (`consumer_created_at`) and the same instant, to the
+  millisecond, as the generation start (`started_at`).
+  It carries no organization data and, like the kit's `processed_events`, has no row-level security.
 
-The additive migrations enable and force row-level security for each table. Observation
+The additive migrations enable and force row-level security for each tenant table. Observation
 writes verify the current generation pointers under the organization lock before using them.
 
 ## API
@@ -48,6 +58,18 @@ With `BILLING_NEW_FREE_LIMITS_ENABLED`, a worker walks `usage_organizations` in 
 with a wrapping cursor and calls Payments' `public/subscriptions/migrate-free-entitlement` for
 each organization in its tenant scope.
 
+`GET /internal/v1/billing/usage` (`getBillingUsageInternal`) accepts the same gateway token, with the
+owner check made by the gateway. It returns the current UTC month, each metric's counter (zero
+without a row), the allowance of the current plan from the Payments entitlement and the Plans
+catalog, and `measuredSince`, the start of the metric's current generation. Before reading, it
+confirms each durable's broker creation time through the kit, reusing a confirmed identity for 30
+seconds per metric, and records a later durable as a new generation. One statement then reads each
+generation start with the organization's counter of that generation for the month, so
+`measuredSince` and `used` come from the same snapshot. It serves only what is
+measured now: it answers `503 billing.unavailable` while either metering flag is off, while the
+broker cannot confirm a durable, or when the plan cannot be read. Responses use
+`Cache-Control: private, no-store`.
+
 ## Events emitted
 
 `evt.quota.threshold-reached.v1` records the metric, confirmed used amount, limit and quota
@@ -59,6 +81,20 @@ crossing after retained events have been acknowledged.
 The retained durables consume organization creation, member joins, role changes and removals,
 and file uploads and deletions. Organization creation enrolls the tenant. The other five consumers
 apply versioned observations to the current generations.
+
+With `BILLING_API_USAGE_METERING_ENABLED`, the durable `billing-service__count-api-usage` sums the
+`calls` of `evt.api-usage.recorded.v1` into the UTC month of `windowStart`. With
+`BILLING_AUTOMATION_RUN_METERING_ENABLED`, `billing-service__count-automation-runs` counts one run per
+`evt.automation.executed.v1` in the UTC month of `occurredAt`. An event is counted only when that
+instant is at or after the start of the metric's current generation, and into that generation;
+earlier events, such as those a new durable replays from the start of the retained stream, are
+acknowledged without being counted. An event
+delivered before its metric's start is recorded is refused and redelivered. A disabled flag never
+starts its consumer. They are not in the rebuild advisory set: a monthly flow cannot be rebuilt from source pages.
+
+`used` is a lower bound for both metrics (`BillingMonthlyUsage.used`), automation runs included. An
+event whose delivery is terminated or dead-lettered, or that leaves the stream before a durable
+delivers it, is never counted, and there is no recovery mechanism.
 
 ## Invariants
 
@@ -72,6 +108,19 @@ apply versioned observations to the current generations.
   is refused. Valid reductions and unchanged counts are allowed.
 - The threshold fact is produced for a transition from below 80% to at least 80%. A subsequent
   crossing can occur after usage falls below 80% again.
+- A monthly counter is incremented once per source event `id` and never decreases. A plan change
+  applies the new allowance at once and the month's counter continues; counters never refuse a
+  plan change.
+- `used` leaves out every unit before `measuredSince`: a counted event's instant is at or after it.
+- `measuredSince` is the start of the metric's current generation, the broker creation time of its
+  durable. It stays while the same durable delivers, including across restarts and while its flag
+  is off, because its undelivered messages stay on the stream. A durable deleted and created again,
+  or lost with its stream, starts a new generation at its creation time, recorded at start-up or at
+  the first read after the identity check expires. The generation only moves forward: an older or
+  equal identity, such as a replica's cached one, changes nothing. A pause longer than the stream
+  retention also loses events: delete the durable before re-enabling so that a new generation starts.
+- No counter is deleted. `used` is the counter of the current generation; earlier generations'
+  rows stay in the table and are not served.
 
 ## Transactions
 
@@ -90,8 +139,24 @@ existing observations and one upsert to write accepted observations before advan
 Promotion requires both scans to finish, JetStream to confirm continuity for all six consumers, and identical clear advisory latch observations before and after the rebuild. A changed latch identity or sequence invalidates the affected generation, even after an advisory is purged. Unknown latch state delays certification and reads without invalidating a generation. Legacy generations without latch evidence are rebuilt. The evidence lives in its own `usage_generations` columns, `start_advisory` for a candidate's start and `certified_advisory` for a promoted generation, outside the JSON checkpoint, so a previous release rewriting that checkpoint during a rollout keeps it; a generation that release promotes has none and is rebuilt once.
 An unavailable source or broker leaves the tenant eligible for a later retry.
 
+`RecordMonthlyUsage` joins the kit's receipt transaction in the event's tenant: it takes a shared
+lock on the metric's start, compares the event with it and upserts the counter, so the processed id
+and the increment commit together and a redelivery adds nothing. `StartMonthlyMetering` runs after
+the durable is registered, so a failed registration leaves no start. Starting, and the identity
+check of each read, record a generation with one conditional update that takes the row lock and
+only accepts a strictly later creation time. An increment holding the shared lock commits into the
+previous generation first; a later one waits and counts into the new generation.
+
 ## Decisions
 
 - The notification threshold follows Organisation › Quotas et usage in the application mockup.
 - Storage uses the verified size when an attachment becomes ready, so reservations do not increment
   measured storage usage.
+- `measuredSince` is per deployment, not per organization: an organization created later was counted
+  from its first event.
+- The generation start is a broker fact, the durable's creation time, not the time Billing noticed it.
+  An event a recreated durable delivers before its generation is recorded is counted into the
+  previous generation and is not shown in the new one. The count stays a lower bound and nothing is
+  erased.
+- A metric that is not measured now answers `503` rather than stale counters or a zero count with an
+  invented `measuredSince`: the contract returns 503 when the counters are unavailable.

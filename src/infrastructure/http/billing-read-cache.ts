@@ -2,7 +2,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { NextFunction, Request, Response } from 'express';
 
 const billingReadPath =
-  /^\/internal\/v1\/billing\/(?:subscription(?:\/(?:details|seats|scheduled-seat-change|scheduled-plan-change))?|entitlement|invoices|checkout|plans|portal|sales-requests)\/?$/iu;
+  /^\/internal\/v1\/billing\/(?:subscription(?:\/(?:details|seats|scheduled-seat-change|scheduled-plan-change))?|entitlement|invoices|checkout|plans|portal|sales-requests|usage)\/?$/iu;
 
 /** Applies private cache control before guards and to body-parser errors on Billing operations. */
 export function configureBillingReadCache(app: Pick<NestExpressApplication, 'use'>): void {
