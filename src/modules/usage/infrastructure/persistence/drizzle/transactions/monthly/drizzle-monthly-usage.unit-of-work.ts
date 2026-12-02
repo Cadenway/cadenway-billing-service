@@ -79,21 +79,14 @@ export class DrizzleMonthlyUsageUnitOfWork implements MonthlyUsageUnitOfWork {
               quotaLimit: fact.limit,
               eventVersion: nextVersion,
             })
-            .onConflictDoUpdate({
+            // A crossing of the month at this allowance, pending or published, is never replaced.
+            .onConflictDoNothing({
               target: [
                 usageMonthlyThresholds.organizationId,
                 usageMonthlyThresholds.metric,
                 usageMonthlyThresholds.periodStart,
+                usageMonthlyThresholds.quotaLimit,
               ],
-              set: {
-                generationStart: sql`excluded.generation_start`,
-                quotaLimit: sql`excluded.quota_limit`,
-                eventVersion: sql`excluded.event_version`,
-                confirmedAt: null,
-                updatedAt: sql`now()`,
-              },
-              // The month keeps its crossing unless a raised allowance was crossed.
-              setWhere: sql`usage_monthly_thresholds.quota_limit < excluded.quota_limit`,
             });
         },
       });

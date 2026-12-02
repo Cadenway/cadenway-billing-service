@@ -23,11 +23,12 @@ export interface MonthlyUsageTransaction {
   ): Promise<number>;
 
   /**
-   * Keeps the crossing pending for its organization, metric and month, with the generation of
-   * the counter and the allowance it was measured against, and a quota version above every
-   * earlier crossing of the metric. The month keeps one crossing: a crossing at the same or a
-   * lower allowance than the one already recorded for the month, pending or confirmed, changes
-   * nothing, so a new generation restarting the counter does not cross the month again.
+   * Records the crossing as a new pending crossing of its organization, metric, month and
+   * allowance, with the generation of the counter and a quota version above every earlier
+   * crossing of the metric. A month crosses once per allowance: when a crossing at this
+   * allowance is already recorded for the month, pending or published, nothing changes, so a new
+   * generation restarting the counter does not cross again. An earlier pending crossing is never
+   * replaced.
    */
   recordThreshold(fact: MonthlyQuotaThresholdReached, generationStart: Date): Promise<void>;
   // #endregion

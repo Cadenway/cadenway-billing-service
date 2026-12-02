@@ -1,3 +1,5 @@
+import type { PendingMonthlyThreshold } from '../../../../models/monthly/pending-monthly-threshold.model.js';
+
 /** What one confirmation pass over the pending monthly crossings did. */
 export interface ConfirmMonthlyThresholdsOutput {
   // #region Properties
@@ -7,7 +9,7 @@ export interface ConfirmMonthlyThresholdsOutput {
   /** Crossings removed because their counter no longer reached the threshold. */
   readonly discarded: number;
 
-  /** Crossings the pass could not settle; they stay pending for the next pass. */
-  readonly failed: readonly { readonly organizationId: string; readonly error: unknown }[];
+  /** Crossings the pass could not settle; they stay pending and are postponed. */
+  readonly failed: readonly (PendingMonthlyThreshold & { readonly error: unknown })[];
   // #endregion
 }

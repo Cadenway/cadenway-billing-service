@@ -7,12 +7,14 @@ import type { ConfirmMonthlyThresholdsOutput } from './confirm-monthly-threshold
 const batchSize = 50;
 
 /**
- * Confirms a bounded batch of pending monthly crossings (`quota.threshold-reached.v2` of
- * `asyncapi/billing-service.yaml`). Each crossing is confirmed in its organization's transaction
- * against the counter of its own month and generation and the allowance recorded with it, never
- * against the current month or plan, so a crossing of December confirmed in January still
- * publishes December's counter. The outbox event and the settled crossing commit together. A
- * crossing already settled by another replica is skipped. One failure never stops the batch.
+ * Confirms a bounded batch of due pending monthly crossings (`quota.threshold-reached.v2` of
+ * `asyncapi/billing-service.yaml`). Each crossing is confirmed alone, in its organization's
+ * transaction, against the counter of its own month and generation and the allowance recorded
+ * with it, never against the current month or plan, so a crossing of December confirmed in
+ * January still publishes December's counter. The outbox event and the settled crossing commit
+ * together. The reader lists a crossing only after the lower versions of its metric, so they are
+ * published in version order. A crossing already settled by another replica is skipped. A failed
+ * crossing is postponed in a separate transaction and never stops the batch.
  */
 export class ConfirmMonthlyThresholds {
   // #region Constructor
@@ -29,14 +31,15 @@ export class ConfirmMonthlyThresholds {
     const crossings = await this.pending.list(batchSize);
     let confirmed = 0;
     let discarded = 0;
-    const failed: { readonly organizationId: string; readonly error: unknown }[] = [];
+    const failed: (PendingMonthlyThreshold & { readonly error: unknown })[] = [];
     for (const crossing of crossings) {
       try {
         const outcome = await this.confirm(crossing);
         if (outcome === 'confirmed') confirmed += 1;
         else if (outcome === 'discarded') discarded += 1;
       } catch (error: unknown) {
-        failed.push({ organizationId: crossing.organizationId, error });
+        failed.push({ ...crossing, error });
+        await this.postpone(crossing);
       }
     }
     return { confirmed, discarded, failed };
@@ -45,26 +48,42 @@ export class ConfirmMonthlyThresholds {
   private confirm({
     organizationId,
     metric,
-    periodStart,
+    eventVersion,
   }: PendingMonthlyThreshold): Promise<'confirmed' | 'discarded' | 'settled'> {
     return this.unitOfWork.run(organizationId, async (transaction) => {
-      const crossing = await transaction.lockPending(metric, periodStart);
+      const crossing = await transaction.lockPending(metric, eventVersion);
       if (crossing === null) return 'settled';
-      const used = await transaction.counter(metric, periodStart, crossing.generationStart);
-      if (!monthlyThresholdHolds(used, crossing.limit)) {
-        await transaction.settle(metric, periodStart, 'discarded');
+      const { periodStart, generationStart, limit } = crossing;
+      const used = await transaction.counter(metric, periodStart, generationStart);
+      if (!monthlyThresholdHolds(used, limit)) {
+        await transaction.settle(metric, eventVersion, 'discarded');
         return 'discarded';
       }
-      await transaction.publish(crossing.eventVersion, {
+      await transaction.publish(eventVersion, {
         metric,
         used,
-        limit: crossing.limit,
+        limit,
         thresholdPercent: 80,
         periodStart,
       });
-      await transaction.settle(metric, periodStart, 'confirmed');
+      await transaction.settle(metric, eventVersion, 'confirmed');
       return 'confirmed';
     });
+  }
+
+  /** Postpones a failed crossing; a failure to postpone leaves it due for the next pass. */
+  private async postpone({
+    organizationId,
+    metric,
+    eventVersion,
+  }: PendingMonthlyThreshold): Promise<void> {
+    try {
+      await this.unitOfWork.run(organizationId, (transaction) =>
+        transaction.postpone(metric, eventVersion),
+      );
+    } catch {
+      // The crossing stays pending and due; the failure is already reported for this pass.
+    }
   }
   // #endregion
 }

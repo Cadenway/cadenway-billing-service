@@ -29,10 +29,11 @@ executions.
   UTC month (`period_start`, midnight UTC on the first day) and metering generation
   (`generation_start`), with a version bumped by each increment. No row is deleted when a new
   generation starts.
-- `usage_monthly_thresholds` holds the 80% crossing of each organization, monthly metric and UTC
-  month: the generation of the counter that crossed, the `limited` allowance it was measured
-  against and a quota version unique per organization and metric. A row stays pending until it is
-  confirmed (`confirmed_at`) and is then kept as the month's crossing.
+- `usage_monthly_thresholds` holds each 80% crossing of an organization's monthly metric, one row
+  per UTC month and `limited` allowance: the generation of the counter that crossed and a quota
+  version unique per organization and metric. A row stays pending until it is confirmed
+  (`confirmed_at`) and is then kept; failed confirmations count `attempts` and postpone
+  `next_attempt_at`.
 - `usage_metering_starts` holds, per metric, the current metering generation: the broker creation
   time of the durable that delivers it (`consumer_created_at`) and the same instant, to the
   millisecond, as the generation start (`started_at`).
@@ -144,11 +145,14 @@ delivers it, is never counted, and there is no recovery mechanism.
 - No counter is deleted. `used` is the counter of the current generation; earlier generations'
   rows stay in the table and are not served.
 - A monthly crossing is an increment that moves the counter of a month from below 80% of a
-  `limited` allowance of the current plan to at least 80%. A month keeps one crossing: a crossing
-  at the same or a lower allowance than the one recorded for the month changes nothing, so a new
-  generation restarting the counter does not cross the month again. A plan change that raises the
-  allowance above the counter lets the month cross again at the new allowance, with a higher
-  version. The next month starts from zero and crosses again.
+  `limited` allowance of the current plan to at least 80%. A month crosses once per allowance: a
+  crossing at an allowance already recorded for the month, pending or published, changes nothing,
+  so a new generation restarting the counter does not cross again. A plan change that raises the
+  allowance above the counter lets the month cross again at the new allowance, as a new row with a
+  higher version; a pending crossing is never replaced, so each is published. The next month
+  starts from zero and crosses again.
+- The crossings of an organization's metric are published in version order: a crossing is
+  confirmed only once no lower version of the metric is pending.
 - A pending monthly crossing is confirmed against the counter of its own month and generation and
   the allowance recorded with it, never against the current month or plan, even after the month
   has rolled over.
@@ -182,11 +186,16 @@ With threshold v2, `RecordMonthlyUsage` also reads the allowance of the current 
 transaction and records the pending crossing there, so a redelivered event records nothing twice.
 The next quota version is the highest of the organization and metric plus one; two crossings of
 different months committing at once collide on the unique version and the later event is
-redelivered. A worker in each replica lists up to 50 pending crossings every 5 seconds in a system
-transaction and confirms each in its organization's transaction: it locks the row, reads the
-counter, appends v2 and marks the row confirmed together, or removes the row when the counter is
-below the threshold. Replicas serialize on the row lock, so a crossing is published once. Pending
-rows left while the flag is off are confirmed once it is on again.
+redelivered. A worker in each replica lists every 5 seconds, in a system transaction, up to 50 due
+pending crossings by `next_attempt_at`, each without a lower pending version of its metric. It
+confirms each alone in its organization's transaction: it locks the row, reads the counter,
+appends v2 and marks the row confirmed together, or removes the row when the counter is below the
+threshold. Replicas serialize on the row lock, so a crossing is published once. A failed
+confirmation rolls back, then a separate transaction counts the attempt and postpones the row by 10
+seconds doubling up to one hour, so failing crossings never hold back newer ones; the worker logs
+the organization id, metric, version and error class only. A failing crossing does hold back the
+later versions of its own metric. Pending rows left while the flag is off are confirmed once it is
+on again.
 
 ## Decisions
 
@@ -199,8 +208,8 @@ rows left while the flag is off are confirmed once it is on again.
   An event a recreated durable delivers before its generation is recorded is counted into the
   previous generation and is not shown in the new one. The count stays a lower bound and nothing is
   erased.
-- Monthly crossings are kept per month after confirmation too, to hold the one-crossing-per-month
-  rule across generations; one row per organization, metric and month stays small.
+- Monthly crossings are kept after confirmation too, to hold the one-crossing-per-month-and-allowance
+  rule across generations; a few rows per organization, metric and month stay small.
 - The quota status shares the read path of `getBillingUsageInternal` rather than a cache of its
   own: the callers keep a status for 30 to 60 seconds, which bounds the read rate.
 - A metric that is not measured now answers `503` rather than stale counters or a zero count with an

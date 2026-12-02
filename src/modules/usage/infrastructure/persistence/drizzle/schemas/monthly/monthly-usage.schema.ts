@@ -3,6 +3,7 @@ import {
   bigint,
   check,
   index,
+  integer,
   pgPolicy,
   pgTable,
   primaryKey,
@@ -61,12 +62,12 @@ export const usagePeriodCounters = pgTable(
 ).enableRLS();
 
 /**
- * The threshold crossing of each organization, monthly metric and UTC month
- * (`quota.threshold-reached.v2`). A row is pending until the confirmation worker publishes it
- * (`confirmed_at` set) and then stays as the month's crossing, so a counter restarting in a new
- * generation does not cross the same month again at the same allowance. It records the generation
- * of the counter that crossed and the `limited` allowance it was measured against, and a quota
- * version unique per organization and metric.
+ * The threshold crossings of each organization, monthly metric, UTC month and `limited` allowance
+ * (`quota.threshold-reached.v2`). Each crossing is its own row with a quota version unique per
+ * organization and metric, and the generation of the counter that crossed. A row is pending until
+ * the confirmation worker publishes it (`confirmed_at` set) and then stays, so a counter restarting
+ * in a new generation does not cross the same month again at the same allowance. A failed
+ * confirmation counts an attempt and postpones the next one (`next_attempt_at`).
  */
 export const usageMonthlyThresholds = pgTable(
   'usage_monthly_thresholds',
@@ -74,23 +75,28 @@ export const usageMonthlyThresholds = pgTable(
     organizationId: uuid('organization_id').notNull(),
     metric: text('metric').notNull(),
     periodStart: timestamp('period_start', { withTimezone: true }).notNull(),
-    generationStart: timestamp('generation_start', { withTimezone: true }).notNull(),
     quotaLimit: bigint('quota_limit', { mode: 'number' }).notNull(),
+    generationStart: timestamp('generation_start', { withTimezone: true }).notNull(),
     eventVersion: bigint('event_version', { mode: 'number' }).notNull(),
     confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
+    attempts: integer('attempts').notNull().default(0),
+    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    primaryKey({ columns: [table.organizationId, table.metric, table.periodStart] }),
+    primaryKey({
+      columns: [table.organizationId, table.metric, table.periodStart, table.quotaLimit],
+    }),
     uniqueIndex('usage_monthly_thresholds_event_version_unique').on(
       table.organizationId,
       table.metric,
       table.eventVersion,
     ),
     index('usage_monthly_thresholds_pending')
-      .on(table.createdAt)
+      .on(table.nextAttemptAt)
       .where(sql`${table.confirmedAt} is null`),
+    check('usage_monthly_thresholds_attempts_check', sql`${table.attempts} >= 0`),
     check(
       'usage_monthly_thresholds_metric_check',
       sql`${table.metric} in ('api-calls', 'automation-runs')`,

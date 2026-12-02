@@ -1,5 +1,5 @@
 {
-  "id": "447914c6-fe85-4eb7-8acd-0d1ddba5a6d5",
+  "id": "1ac7a588-cc18-4b4a-9a91-51f3275a4882",
   "prevId": "fdec245e-98ff-42b6-9c5a-4ff292e453ee",
   "version": "7",
   "dialect": "postgresql",
@@ -2035,15 +2035,15 @@
           "primaryKey": false,
           "notNull": true
         },
-        "generation_start": {
-          "name": "generation_start",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
         "quota_limit": {
           "name": "quota_limit",
           "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "generation_start": {
+          "name": "generation_start",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": true
         },
@@ -2058,6 +2058,20 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "next_attempt_at": {
+          "name": "next_attempt_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
         },
         "created_at": {
           "name": "created_at",
@@ -2106,7 +2120,7 @@
           "name": "usage_monthly_thresholds_pending",
           "columns": [
             {
-              "expression": "created_at",
+              "expression": "next_attempt_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -2121,12 +2135,13 @@
       },
       "foreignKeys": {},
       "compositePrimaryKeys": {
-        "usage_monthly_thresholds_organization_id_metric_period_start_pk": {
-          "name": "usage_monthly_thresholds_organization_id_metric_period_start_pk",
+        "usage_monthly_thresholds_organization_id_metric_period_start_quota_limit_pk": {
+          "name": "usage_monthly_thresholds_organization_id_metric_period_start_quota_limit_pk",
           "columns": [
             "organization_id",
             "metric",
-            "period_start"
+            "period_start",
+            "quota_limit"
           ]
         }
       },
@@ -2144,6 +2159,10 @@
         }
       },
       "checkConstraints": {
+        "usage_monthly_thresholds_attempts_check": {
+          "name": "usage_monthly_thresholds_attempts_check",
+          "value": "\"usage_monthly_thresholds\".\"attempts\" >= 0"
+        },
         "usage_monthly_thresholds_metric_check": {
           "name": "usage_monthly_thresholds_metric_check",
           "value": "\"usage_monthly_thresholds\".\"metric\" in ('api-calls', 'automation-runs')"

@@ -21,7 +21,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { AppModule, createBillingApplication } from '../src/app.module.js';
 import { appConfigSchema } from '../src/config/app-config.js';
+import type { MonthlyAllowances } from '../src/modules/usage/application/models/monthly/monthly-allowances.model.js';
+import { RecordMonthlyUsage } from '../src/modules/usage/application/use-cases/commands/monthly/record-monthly-usage/record-monthly-usage.use-case.js';
 import { QuotaThresholdOutbox } from '../src/modules/usage/infrastructure/messaging/outbox/quotas/quota-threshold-outbox.adapter.js';
+import { DrizzleMonthlyUsageUnitOfWork } from '../src/modules/usage/infrastructure/persistence/drizzle/transactions/monthly/drizzle-monthly-usage.unit-of-work.js';
 
 const composeFile = fileURLToPath(new URL('../compose.dev.yaml', import.meta.url));
 const migrationsFolder = fileURLToPath(new URL('../migrations', import.meta.url));
@@ -31,6 +34,8 @@ const project = `cadenway-billing-quota-test-${String(process.pid)}`;
 const atelierNordId = '01938f6e-6d1a-7c3e-9a51-2f0c4b8d7e10';
 /** A second organization on Team: 500,000 API calls and 10,000 automation runs. */
 const teamOrganizationId = '01938f6e-0000-7000-8000-000000000002';
+/** An organization upgraded from Free to Team during the month. */
+const upgradedOrganizationId = '01938f6e-0000-7000-8000-000000000003';
 /** Camille Martin (CM), a user actor that never reads the quota status. */
 const camilleMartinId = '01938f6e-8a42-7d5b-b2c9-5e1f3a6d9c24';
 const apiTokenId = '019a7005-6f7a-7b8c-9d0e-1f2a3b4c5d71';
@@ -445,6 +450,74 @@ describe('monthly quota status and threshold v2', () => {
     expect(v2?.id).not.toBe(v1?.id);
     expect(v1).toMatchObject({ version: 4, used: 8, limit: 10, occurredAt: v2?.occurredAt });
   });
+
+  it('publishes both crossings recorded around a plan upgrade, in version order', async () => {
+    const tenant = service().get<TenantTransactionRunner<DatabaseSchema>>(TenantTransactionRunner);
+    let allowances: MonthlyAllowances = {
+      apiCalls: { kind: 'limited', limit: 10_000 },
+      automationRuns: { kind: 'unlimited' },
+    };
+    const record = new RecordMonthlyUsage(new DrizzleMonthlyUsageUnitOfWork(tenant), {
+      read: () => Promise.resolve(allowances),
+    });
+    const countedAt = new Date();
+
+    // Both crossings commit together, so the worker cannot publish the first one before the
+    // second is recorded.
+    await runWithOrganizationContext(
+      {
+        organizationId: upgradedOrganizationId,
+        actor: { type: 'system', id: 'billing-service' },
+        role: null,
+        scopes: [],
+      },
+      () =>
+        tenant.run(async () => {
+          await record.execute({
+            organizationId: upgradedOrganizationId,
+            metric: 'api-calls',
+            countedAt,
+            units: 8_000,
+          });
+          allowances = { ...allowances, apiCalls: { kind: 'limited', limit: 500_000 } };
+          await record.execute({
+            organizationId: upgradedOrganizationId,
+            metric: 'api-calls',
+            countedAt,
+            units: 392_000,
+          });
+        }),
+    );
+
+    await expect
+      .poll(() => thresholdEvents(upgradedOrganizationId), { timeout: 30_000, interval: 500 })
+      .toHaveLength(2);
+    expect(
+      (await thresholdEvents(upgradedOrganizationId)).map(({ event_name, payload }) => ({
+        event_name,
+        version: payload.version,
+        used: payload.used,
+        limit: payload.limit,
+        periodStart: payload.periodStart,
+      })),
+    ).toEqual([
+      {
+        event_name: QUOTA_THRESHOLD_REACHED_V2,
+        version: 1,
+        // `used` is the counter at confirmation, as the contract states.
+        used: 400_000,
+        limit: 10_000,
+        periodStart: monthStart(0).toISOString(),
+      },
+      {
+        event_name: QUOTA_THRESHOLD_REACHED_V2,
+        version: 2,
+        used: 400_000,
+        limit: 500_000,
+        periodStart: monthStart(0).toISOString(),
+      },
+    ]);
+  }, 60_000);
 
   it('answers 503 without caching while a metering flag is off', async () => {
     await startBilling({ apiCalls: true, automationRuns: false });

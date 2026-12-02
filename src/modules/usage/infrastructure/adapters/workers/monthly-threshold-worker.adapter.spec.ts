@@ -11,7 +11,12 @@ describe('MonthlyThresholdWorker', () => {
           confirmed: 1,
           discarded: 0,
           failed: [
-            { organizationId: '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b2f', error: new TypeError('x') },
+            {
+              organizationId: '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b2f',
+              metric: 'api-calls',
+              eventVersion: 2,
+              error: new TypeError('x'),
+            },
           ],
         }),
       { warn },
@@ -24,6 +29,8 @@ describe('MonthlyThresholdWorker', () => {
       {
         component: 'monthly-quota-threshold',
         organizationId: '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b2f',
+        metric: 'api-calls',
+        eventVersion: 2,
         errorType: 'TypeError',
       },
       'Monthly quota threshold confirmation failed for an organization',

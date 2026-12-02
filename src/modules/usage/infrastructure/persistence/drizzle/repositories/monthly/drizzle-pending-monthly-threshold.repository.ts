@@ -3,20 +3,20 @@ import {
   type DatabaseSchema,
   type SystemTransactionRunner,
 } from '@cadenway/nest-common/database';
-import { asc, isNull } from 'drizzle-orm';
+import { z } from 'zod';
 
 import type { PendingMonthlyThreshold } from '../../../../../application/models/monthly/pending-monthly-threshold.model.js';
 import type { PendingMonthlyThresholdReader } from '../../../../../application/ports/outbound/persistence/monthly/pending-monthly-threshold-reader.port.js';
-import type { MonthlyMetric } from '../../../../../domain/value-objects/monthly/monthly-metric.value-object.js';
-import { usageMonthlyThresholds } from '../../schemas/monthly/monthly-usage.schema.js';
 
-const metrics: readonly MonthlyMetric[] = ['api-calls', 'automation-runs'];
+const pendingRows = z.array(
+  z.object({
+    organization_id: z.uuid(),
+    metric: z.enum(['api-calls', 'automation-runs']),
+    event_version: z.coerce.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  }),
+);
 
-function isMonthlyMetric(value: string): value is MonthlyMetric {
-  return (metrics as readonly string[]).includes(value);
-}
-
-/** Lists pending monthly crossings of every organization in a read-only system transaction. */
+/** Lists due pending monthly crossings of every organization in a read-only system transaction. */
 export class DrizzlePendingMonthlyThresholdRepository implements PendingMonthlyThresholdReader {
   // #region Constructor
   /** Receives the system runner. */
@@ -24,25 +24,35 @@ export class DrizzlePendingMonthlyThresholdRepository implements PendingMonthlyT
   // #endregion
 
   // #region Methods
-  /** Uses the partial index on pending rows, oldest first. */
+  /**
+   * Walks the partial index of pending rows by `next_attempt_at`, so a postponed crossing never
+   * holds back the others; the lower-version check uses the unique version index.
+   */
   public list(limit: number): Promise<readonly PendingMonthlyThreshold[]> {
     assertNoActiveTransaction();
     return this.system.run(
       async (scope) => {
-        const rows = await scope.db
-          .select({
-            organizationId: usageMonthlyThresholds.organizationId,
-            metric: usageMonthlyThresholds.metric,
-            periodStart: usageMonthlyThresholds.periodStart,
-          })
-          .from(usageMonthlyThresholds)
-          .where(isNull(usageMonthlyThresholds.confirmedAt))
-          .orderBy(asc(usageMonthlyThresholds.createdAt))
-          .limit(limit);
-        return rows.map(({ organizationId, metric, periodStart }): PendingMonthlyThreshold => {
-          if (!isMonthlyMetric(metric)) throw new Error('A stored monthly threshold is invalid.');
-          return { organizationId, metric, periodStart };
-        });
+        const result = await scope.client.query(
+          `select crossing.organization_id, crossing.metric, crossing.event_version
+             from usage_monthly_thresholds as crossing
+            where crossing.confirmed_at is null
+              and crossing.next_attempt_at <= now()
+              and not exists (
+                select 1 from usage_monthly_thresholds as earlier
+                 where earlier.organization_id = crossing.organization_id
+                   and earlier.metric = crossing.metric
+                   and earlier.event_version < crossing.event_version
+                   and earlier.confirmed_at is null
+              )
+            order by crossing.next_attempt_at, crossing.event_version
+            limit $1`,
+          [limit],
+        );
+        return pendingRows.parse(result.rows).map((row): PendingMonthlyThreshold => ({
+          organizationId: row.organization_id,
+          metric: row.metric,
+          eventVersion: row.event_version,
+        }));
       },
       { readOnly: true },
     );

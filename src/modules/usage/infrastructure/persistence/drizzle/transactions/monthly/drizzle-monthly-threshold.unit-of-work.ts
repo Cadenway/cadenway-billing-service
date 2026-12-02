@@ -41,34 +41,31 @@ export class DrizzleMonthlyThresholdUnitOfWork implements MonthlyThresholdUnitOf
       if (scope.kind !== 'tenant' || scope.organizationId !== organizationId) {
         throw new Error('Monthly threshold organization does not match its tenant scope.');
       }
-      const month = (metric: string, periodStart: Date) =>
+      const crossing = (metric: string, eventVersion: number) =>
         and(
           eq(usageMonthlyThresholds.organizationId, organizationId),
           eq(usageMonthlyThresholds.metric, metric),
-          eq(usageMonthlyThresholds.periodStart, periodStart),
+          eq(usageMonthlyThresholds.eventVersion, eventVersion),
         );
+      const pending = (metric: string, eventVersion: number) =>
+        and(crossing(metric, eventVersion), isNull(usageMonthlyThresholds.confirmedAt));
       return work({
-        lockPending: async (metric, periodStart) => {
+        lockPending: async (metric, eventVersion) => {
           const [row] = await scope.db
             .select({
+              periodStart: usageMonthlyThresholds.periodStart,
               generationStart: usageMonthlyThresholds.generationStart,
               limit: usageMonthlyThresholds.quotaLimit,
-              eventVersion: usageMonthlyThresholds.eventVersion,
-              confirmedAt: usageMonthlyThresholds.confirmedAt,
             })
             .from(usageMonthlyThresholds)
-            .where(month(metric, periodStart))
+            .where(pending(metric, eventVersion))
             .for('update');
           // Absent, or already confirmed by another replica.
-          if (row?.confirmedAt !== null) return null;
-          if (!Number.isSafeInteger(row.limit) || !Number.isSafeInteger(row.eventVersion)) {
+          if (row === undefined) return null;
+          if (!Number.isSafeInteger(row.limit)) {
             throw new Error('A stored monthly threshold is invalid.');
           }
-          return {
-            generationStart: row.generationStart,
-            limit: row.limit,
-            eventVersion: row.eventVersion,
-          };
+          return row;
         },
         counter: async (metric, periodStart, generationStart) => {
           const [row] = await scope.db
@@ -89,23 +86,30 @@ export class DrizzleMonthlyThresholdUnitOfWork implements MonthlyThresholdUnitOf
           return used;
         },
         publish: (version, fact) => this.append(scope, organizationId, version, fact),
-        settle: async (metric, periodStart, outcome) => {
-          const pending = and(
-            month(metric, periodStart),
-            isNull(usageMonthlyThresholds.confirmedAt),
-          );
+        settle: async (metric, eventVersion, outcome) => {
           const settled =
             outcome === 'confirmed'
               ? await scope.db
                   .update(usageMonthlyThresholds)
                   .set({ confirmedAt: sql`now()`, updatedAt: sql`now()` })
-                  .where(pending)
+                  .where(pending(metric, eventVersion))
                   .returning({ metric: usageMonthlyThresholds.metric })
               : await scope.db
                   .delete(usageMonthlyThresholds)
-                  .where(pending)
+                  .where(pending(metric, eventVersion))
                   .returning({ metric: usageMonthlyThresholds.metric });
           if (settled.length !== 1) throw new Error('The monthly threshold was not pending.');
+        },
+        postpone: async (metric, eventVersion) => {
+          // 10 seconds after the first failure, doubling up to one hour.
+          await scope.db
+            .update(usageMonthlyThresholds)
+            .set({
+              attempts: sql`${usageMonthlyThresholds.attempts} + 1`,
+              nextAttemptAt: sql`now() + make_interval(secs => least(3600, 10 * power(2, least(${usageMonthlyThresholds.attempts}, 9))))`,
+              updatedAt: sql`now()`,
+            })
+            .where(pending(metric, eventVersion));
         },
       });
     });

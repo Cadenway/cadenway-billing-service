@@ -11,6 +11,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { AdvanceUsageRebuild } from '../src/modules/usage/application/services/rebuild/advance-usage-rebuild.service.js';
+import { ConfirmMonthlyThresholds } from '../src/modules/usage/application/use-cases/commands/monthly/confirm-monthly-thresholds/confirm-monthly-thresholds.use-case.js';
 import type { UsageRebuildBrokerProgress } from '../src/modules/usage/application/models/rebuild/usage-rebuild-broker-progress.model.js';
 import type { UsageBrokerProof } from '../src/modules/usage/application/ports/outbound/messaging/rebuild/usage-broker-proof.port.js';
 import type { ReadUsagePlan } from '../src/modules/usage/application/ports/outbound/persistence/usage/read-usage-plan.port.js';
@@ -21,8 +22,10 @@ import { PromoteUsageRebuild } from '../src/modules/usage/application/use-cases/
 import { StartUsageRebuild } from '../src/modules/usage/application/use-cases/commands/rebuild/start-usage-rebuild/start-usage-rebuild.use-case.js';
 import type { RecordedUsageObservation } from '../src/modules/usage/domain/value-objects/observations/recorded-usage-observation.value-object.js';
 import type { UsageObservation } from '../src/modules/usage/domain/value-objects/observations/usage-observation.value-object.js';
+import { DrizzlePendingMonthlyThresholdRepository } from '../src/modules/usage/infrastructure/persistence/drizzle/repositories/monthly/drizzle-pending-monthly-threshold.repository.js';
 import { DrizzleUsageRebuildRegistryReader } from '../src/modules/usage/infrastructure/persistence/drizzle/repositories/rebuild/drizzle-usage-rebuild-registry.repository.js';
 import { DrizzleUsageRebuildStateReader } from '../src/modules/usage/infrastructure/persistence/drizzle/repositories/rebuild/drizzle-usage-rebuild-state.repository.js';
+import { DrizzleMonthlyThresholdUnitOfWork } from '../src/modules/usage/infrastructure/persistence/drizzle/transactions/monthly/drizzle-monthly-threshold.unit-of-work.js';
 import { DrizzleUsageObservationUnitOfWork } from '../src/modules/usage/infrastructure/persistence/drizzle/transactions/observations/drizzle-usage-observation.unit-of-work.js';
 import { DrizzleUsageRebuildUnitOfWork } from '../src/modules/usage/infrastructure/persistence/drizzle/transactions/rebuild/drizzle-usage-rebuild.unit-of-work.js';
 
@@ -611,5 +614,70 @@ describe('usage rebuild PostgreSQL transactions', () => {
       throw new Error('Registry page missing.');
     expect(firstSecondId > lastFirstId).toBe(true);
     await expect(registry.list(null, 51)).rejects.toThrow();
+  });
+  it('postpones failing monthly crossings so that a later healthy crossing is published', async () => {
+    const december = '2026-12-01T00:00:00Z';
+    const failing = Array.from(
+      { length: 50 },
+      (_, index) => `01938f6e-0000-7000-8000-${String(900 + index).padStart(12, '0')}`,
+    );
+    const healthy = '01938f6e-0000-7000-8000-000000000999';
+    await system.run(async ({ client }) => {
+      for (const [index, organization] of [...failing, healthy].entries()) {
+        // The failing crossings are due first; the healthy one is the 51st.
+        const dueAt = new Date(Date.now() - 60_000 + index * 100);
+        await client.query(
+          `insert into usage_period_counters
+             (organization_id, metric, period_start, generation_start, used)
+           values ($1, 'api-calls', $2, $2, 9000)`,
+          [organization, december],
+        );
+        await client.query(
+          `insert into usage_monthly_thresholds
+             (organization_id, metric, period_start, generation_start, quota_limit,
+              event_version, next_attempt_at)
+           values ($1, 'api-calls', $2, $2, 10000, 1, $3)`,
+          [organization, december, dueAt],
+        );
+      }
+    });
+    const published: string[] = [];
+    const unitOfWork = new DrizzleMonthlyThresholdUnitOfWork(runner, (_scope, id) => {
+      if (failing.includes(id)) return Promise.reject(new Error('outbox refused the event'));
+      published.push(id);
+      return Promise.resolve();
+    });
+    const pending = new DrizzlePendingMonthlyThresholdRepository(system);
+    const confirm = new ConfirmMonthlyThresholds(
+      {
+        list: (limit) =>
+          runWithOrganizationContext({ ...context(otherId), organizationId: null }, () =>
+            pending.list(limit),
+          ),
+      },
+      {
+        run: (organization, work) =>
+          runWithOrganizationContext(context(organization), () =>
+            unitOfWork.run(organization, work),
+          ),
+      },
+    );
+
+    const first = await confirm.execute();
+    expect(first.failed).toHaveLength(50);
+    expect(published).toEqual([]);
+    const second = await confirm.execute();
+    expect(second).toEqual({ confirmed: 1, discarded: 0, failed: [] });
+    expect(published).toEqual([healthy]);
+
+    const postponed = await system.run(({ client }) =>
+      client.query(
+        `select count(*)::int as count from usage_monthly_thresholds
+          where organization_id = any($1::uuid[]) and confirmed_at is null
+            and attempts = 1 and next_attempt_at > now()`,
+        [failing],
+      ),
+    );
+    expect(postponed.rows).toEqual([{ count: 50 }]);
   });
 });

@@ -9,8 +9,8 @@ const tickIntervalMs = 5_000;
 /**
  * Confirms pending monthly crossings in every replica while threshold v2 is enabled. Replicas
  * serialize on each crossing's row lock, so a crossing is published once. Each failed crossing is
- * logged as a warning with its organization id and the error class only, and stays pending for
- * the next pass.
+ * logged as a warning with its organization id, metric, version and error class only; it stays
+ * pending and is postponed with a growing delay.
  */
 export class MonthlyThresholdWorker implements OnApplicationBootstrap, OnModuleDestroy {
   // #region Properties
@@ -45,11 +45,13 @@ export class MonthlyThresholdWorker implements OnApplicationBootstrap, OnModuleD
   public async tick(): Promise<void> {
     try {
       const pass = await this.confirm();
-      for (const { organizationId, error } of pass.failed) {
+      for (const { organizationId, metric, eventVersion, error } of pass.failed) {
         this.logger.warn(
           {
             component: 'monthly-quota-threshold',
             organizationId,
+            metric,
+            eventVersion,
             errorType: error instanceof Error ? error.name : typeof error,
           },
           'Monthly quota threshold confirmation failed for an organization',
