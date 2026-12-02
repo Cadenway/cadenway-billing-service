@@ -1,9 +1,11 @@
 import { MonthlyUsageError } from '../../../../../domain/errors/monthly/monthly-usage.error.js';
 import { isMeasured } from '../../../../../domain/policies/monthly/metering-coverage.policy.js';
+import { monthlyThresholdCrossedAt } from '../../../../../domain/policies/monthly/monthly-allowance.policy.js';
 import {
   monthlyIncrement,
   usagePeriodOf,
 } from '../../../../../domain/policies/monthly/usage-period.policy.js';
+import type { MonthlyAllowanceReader } from '../../../../ports/outbound/billing/plans/monthly-allowance-reader.port.js';
 import type { MonthlyUsageUnitOfWork } from '../../../../ports/outbound/transactions/monthly/monthly-usage-unit-of-work.port.js';
 import type { RecordMonthlyUsageInput } from './record-monthly-usage.input.js';
 
@@ -13,13 +15,21 @@ import type { RecordMonthlyUsageInput } from './record-monthly-usage.input.js';
  * retained stream, is acknowledged without being counted. It is not idempotent by itself: the kit
  * consumer deduplicates on the event `id` and the unit of work joins that receipt transaction.
  *
+ * With threshold detection (`BILLING_QUOTA_THRESHOLD_V2_ENABLED`), the same transaction reads the
+ * allowance of the current plan and keeps a pending crossing when the increment moves the counter
+ * from below 80 percent of a `limited` allowance to at least 80 percent. The crossing commits with
+ * the increment and the receipt, so a redelivered event records nothing twice.
+ *
  * @throws {MonthlyUsageError} `coverage-unknown` before the metric's start is recorded, so the kit
  * redelivers the event once the registration has recorded it.
  */
 export class RecordMonthlyUsage {
   // #region Constructor
-  /** Receives the unit of work bound to the tenant transaction. */
-  public constructor(private readonly counters: MonthlyUsageUnitOfWork) {}
+  /** Receives the unit of work bound to the tenant transaction, and the allowances when enabled. */
+  public constructor(
+    private readonly counters: MonthlyUsageUnitOfWork,
+    private readonly allowances: MonthlyAllowanceReader | null = null,
+  ) {}
   // #endregion
 
   // #region Methods
@@ -31,7 +41,21 @@ export class RecordMonthlyUsage {
       const start = await transaction.lockStart(input.metric);
       if (start === null) throw new MonthlyUsageError('coverage-unknown');
       if (!isMeasured(input.countedAt, start)) return;
-      await transaction.add(input.metric, period.start, start, units);
+      const used = await transaction.add(input.metric, period.start, start, units);
+      if (this.allowances === null) return;
+
+      const allowances = await this.allowances.read(input.organizationId);
+      const allowance =
+        input.metric === 'api-calls' ? allowances.apiCalls : allowances.automationRuns;
+      if (allowance.kind !== 'limited') return;
+      const crossing = monthlyThresholdCrossedAt(
+        input.metric,
+        period.start,
+        used - units,
+        used,
+        allowance.limit,
+      );
+      if (crossing !== undefined) await transaction.recordThreshold(crossing, start);
     });
   }
   // #endregion

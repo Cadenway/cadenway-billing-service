@@ -123,6 +123,7 @@ const platformTables = [
 const usageTables = [
   'usage_generations',
   'usage_metering_starts',
+  'usage_monthly_thresholds',
   'usage_observations',
   'usage_organizations',
   'usage_period_counters',
@@ -145,7 +146,7 @@ const paymentsTables = [
 const salesTables = ['sales_request_keys', 'sales_requests'] as const;
 
 /** Migrations applied on a clean or upgraded database. */
-const migrationCount = 22;
+const migrationCount = 23;
 const stripeFixtureKey = 'whsec_fixture';
 const stripeTeamPrice = 'price_team_fixture';
 
@@ -904,6 +905,7 @@ describe('billing-service wiring', () => {
       })),
       { relname: 'usage_generations', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'usage_metering_starts', relrowsecurity: false, relforcerowsecurity: false },
+      { relname: 'usage_monthly_thresholds', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'usage_observations', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'usage_organizations', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'usage_period_counters', relrowsecurity: true, relforcerowsecurity: true },
@@ -934,6 +936,10 @@ describe('billing-service wiring', () => {
         policyname: 'stripe_webhook_inbox_worker_update',
       },
       { tablename: 'usage_generations', policyname: 'usage_generations_tenant_isolation' },
+      {
+        tablename: 'usage_monthly_thresholds',
+        policyname: 'usage_monthly_thresholds_tenant_isolation',
+      },
       { tablename: 'usage_observations', policyname: 'usage_observations_tenant_isolation' },
       { tablename: 'usage_organizations', policyname: 'usage_organizations_tenant_isolation' },
       {
@@ -987,6 +993,12 @@ describe('billing-service wiring', () => {
            values ($1, 'api-calls', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', 42)`,
           [atelierNordId],
         );
+        await tx.client.query(
+          `insert into usage_monthly_thresholds
+             (organization_id, metric, period_start, generation_start, quota_limit, event_version)
+           values ($1, 'api-calls', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', 10000, 1)`,
+          [atelierNordId],
+        );
       }),
     );
 
@@ -1001,8 +1013,8 @@ describe('billing-service wiring', () => {
           return result;
         }),
       );
-    expect(await counts(atelierNordId)).toEqual([1, 2, 1, 1, 1]);
-    expect(await counts(otherOrganizationId)).toEqual([0, 0, 0, 0, 0]);
+    expect(await counts(atelierNordId)).toEqual([1, 1, 2, 1, 1, 1]);
+    expect(await counts(otherOrganizationId)).toEqual([0, 0, 0, 0, 0, 0]);
     expect(
       (await system.run((tx) => tx.client.query('select organization_id from usage_organizations')))
         .rows,

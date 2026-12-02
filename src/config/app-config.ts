@@ -37,7 +37,13 @@ import { z } from 'zod';
  * - `BILLING_USAGE_ENABLED` enables the projection worker and retained event consumers.
  * - `BILLING_API_USAGE_METERING_ENABLED` and `BILLING_AUTOMATION_RUN_METERING_ENABLED` start the
  *   durables that count monthly API calls and automation runs; a disabled metric's consumer never
- *   starts, and `getBillingUsageInternal` answers 503 while either flag is off.
+ *   starts, and `getBillingUsageInternal` and `getBillingQuotaStatusInternal` answer 503 while
+ *   either flag is off.
+ * - `BILLING_QUOTA_THRESHOLD_V2_ENABLED` publishes `quota.threshold-reached.v2`: the twin of each
+ *   v1 seat or storage crossing, and the monthly API call and automation run crossings. Off, only v1
+ *   is published and no monthly crossing is recorded.
+ * - `AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` adds automation-service, which reads the quota
+ *   status, to the trusted issuers, like the organization and storage keys; empty trusts none.
  * - `BILLING_STRIPE_WEBHOOK_MODE` and `BILLING_STRIPE_WEBHOOK_SECRETS` select the verified
  *   delivery mode and active endpoint keys.
  * - `BILLING_STRIPE_SETTLEMENT_ENABLED`, `BILLING_STRIPE_API_KEY` and
@@ -71,6 +77,7 @@ export type AppConfig = BaseConfig &
     readonly BILLING_USAGE_ENABLED: boolean;
     readonly BILLING_API_USAGE_METERING_ENABLED: boolean;
     readonly BILLING_AUTOMATION_RUN_METERING_ENABLED: boolean;
+    readonly BILLING_QUOTA_THRESHOLD_V2_ENABLED: boolean;
     readonly BILLING_STRIPE_WEBHOOK_MODE: 'test' | 'live';
     readonly BILLING_STRIPE_WEBHOOK_SECRETS?: readonly string[] | undefined;
     readonly BILLING_STRIPE_SETTLEMENT_ENABLED: boolean;
@@ -153,8 +160,13 @@ const stripeTeamPrices = stripeList(
 
 const stripePriceId = z.string().regex(/^price_[A-Za-z0-9_]{1,249}$/u);
 
-/** Loads optional public verification keys for one quota owner using the kit's validation. */
-function optionalQuotaIssuer(issuer: 'organization-service' | 'storage-service') {
+/**
+ * Loads optional public verification keys for one quota owner or enforcer using the kit's
+ * validation. An empty value trusts no key for that issuer.
+ */
+function optionalQuotaIssuer(
+  issuer: 'organization-service' | 'storage-service' | 'automation-service',
+) {
   return z
     .string()
     .trim()
@@ -197,6 +209,7 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
     ...internalTokenVerifierConfigShape,
     ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: optionalQuotaIssuer('organization-service'),
     STORAGE_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: optionalQuotaIssuer('storage-service'),
+    AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: optionalQuotaIssuer('automation-service'),
     BILLING_STRIPE_WEBHOOK_MODE: z.enum(['test', 'live']).default('test'),
     BILLING_STRIPE_WEBHOOK_SECRETS: stripeEndpointSecrets.optional(),
     BILLING_STRIPE_SETTLEMENT_ENABLED: z
@@ -282,6 +295,10 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
       .default('false')
       .transform((value) => value === 'true'),
     BILLING_AUTOMATION_RUN_METERING_ENABLED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
+    BILLING_QUOTA_THRESHOLD_V2_ENABLED: z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),
@@ -436,12 +453,14 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
     ({
       ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS,
       STORAGE_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS,
+      AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS,
       ...config
     }): AppConfig => ({
       ...config,
       INTERNAL_TOKEN_TRUSTED_ISSUERS: {
         ...ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS,
         ...STORAGE_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS,
+        ...AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS,
         ...config.INTERNAL_TOKEN_TRUSTED_ISSUERS,
       },
     }),

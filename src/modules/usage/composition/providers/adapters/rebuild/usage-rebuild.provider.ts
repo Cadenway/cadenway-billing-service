@@ -64,7 +64,7 @@ export const usageRebuildProvider: FactoryProvider<UsageRebuildScheduler | null>
       new InternalHttpClient({ service: 'storage-service', baseUrl: storage, signer }),
     );
     const proof = new BillingUsageBrokerProof(usageObservationHandlerNames);
-    const writer = new QuotaThresholdOutbox(outbox);
+    const writer = new QuotaThresholdOutbox(outbox, config.BILLING_QUOTA_THRESHOLD_V2_ENABLED);
     const rebuild = new DrizzleUsageRebuildUnitOfWork(tenant, {
       append: (scope, organizationId, version, fact) =>
         writer.append(scope, organizationId, version, fact),
