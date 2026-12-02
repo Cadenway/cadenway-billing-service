@@ -8,8 +8,13 @@ export class MonthlyUsageError extends DomainError {
   // #endregion
 
   // #region Constructor
-  /** Retains the reason so the caller can map the refusal without parsing a message. */
-  public constructor(public readonly reason: 'invalid-instant' | 'invalid-units') {
+  /**
+   * Retains the reason so the caller can map the refusal without parsing a message.
+   * `coverage-unknown` means no measurement start is recorded yet for the metric.
+   */
+  public constructor(
+    public readonly reason: 'invalid-instant' | 'invalid-units' | 'coverage-unknown',
+  ) {
     super(`Monthly usage change refused (${reason}).`);
   }
   // #endregion

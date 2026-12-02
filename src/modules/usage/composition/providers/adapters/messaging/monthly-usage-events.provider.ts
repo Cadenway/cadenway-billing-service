@@ -8,7 +8,7 @@ import type { AppConfig } from '../../../../../../config/app-config.js';
 import { RecordMonthlyUsage } from '../../../../application/use-cases/commands/monthly/record-monthly-usage/record-monthly-usage.use-case.js';
 import { StartMonthlyMetering } from '../../../../application/use-cases/commands/monthly/start-monthly-metering/start-monthly-metering.use-case.js';
 import { DrizzleMeteringStartRepository } from '../../../../infrastructure/persistence/drizzle/repositories/monthly/drizzle-metering-start.repository.js';
-import { DrizzleMonthlyUsageRepository } from '../../../../infrastructure/persistence/drizzle/repositories/monthly/drizzle-monthly-usage.repository.js';
+import { DrizzleMonthlyUsageUnitOfWork } from '../../../../infrastructure/persistence/drizzle/transactions/monthly/drizzle-monthly-usage.unit-of-work.js';
 import { MonthlyUsageEventsHandler } from '../../../../presentation/messaging/handlers/monthly/monthly-usage-events.handler.js';
 
 /** Registers the monthly counter durables that the metering flags enable. */
@@ -23,7 +23,7 @@ export const monthlyUsageEventsProvider: FactoryProvider<MonthlyUsageEventsHandl
   ): MonthlyUsageEventsHandler =>
     new MonthlyUsageEventsHandler(
       consumers,
-      new RecordMonthlyUsage(new DrizzleMonthlyUsageRepository(tenant)),
+      new RecordMonthlyUsage(new DrizzleMonthlyUsageUnitOfWork(tenant)),
       new StartMonthlyMetering(new DrizzleMeteringStartRepository(system)),
       {
         apiUsage: config.BILLING_API_USAGE_METERING_ENABLED,

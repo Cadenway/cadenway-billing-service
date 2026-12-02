@@ -28,9 +28,9 @@ executions.
 - `usage_period_counters` holds the API calls and automation runs counted per organization, metric
   and UTC month (`period_start`, midnight UTC on the first day), with a version bumped by each
   increment.
-- `usage_metering_starts` holds, per metric, the start of the current coverage (`started_at`) and the
-  broker creation time of the durable that has delivered since (`consumer_created_at`). It carries no organization data and, like the kit's `processed_events`, has no
-  row-level security.
+- `usage_metering_starts` holds, per metric, the broker creation time of the durable that delivers
+  it (`consumer_created_at`) and the same instant as the start of the measurement (`started_at`).
+  It carries no organization data and, like the kit's `processed_events`, has no row-level security.
 
 The additive migrations enable and force row-level security for each tenant table. Observation
 writes verify the current generation pointers under the organization lock before using them.
@@ -59,9 +59,11 @@ each organization in its tenant scope.
 `GET /internal/v1/billing/usage` (`getBillingUsageInternal`) accepts the same gateway token, with the
 owner check made by the gateway. It returns the current UTC month, each metric's counter (zero
 without a row), the allowance of the current plan from the Payments entitlement and the Plans
-catalog, and `measuredSince`, the start of the metric's current coverage. It serves only what is
-measured now: it answers `503 billing.unavailable` while either metering flag is off, before a
-metric's durable has ever been registered, or when the plan cannot be read. Responses use
+catalog, and `measuredSince`, the start of the metric's current measurement. Before reading, it
+confirms each durable's broker creation time through the kit, reusing a confirmed identity for 30
+seconds per metric, and restarts the measurement of a durable created again. It serves only what is
+measured now: it answers `503 billing.unavailable` while either metering flag is off, while the
+broker cannot confirm a durable, or when the plan cannot be read. Responses use
 `Cache-Control: private, no-store`.
 
 ## Events emitted
@@ -79,8 +81,11 @@ apply versioned observations to the current generations.
 With `BILLING_API_USAGE_METERING_ENABLED`, the durable `billing-service__count-api-usage` sums the
 `calls` of `evt.api-usage.recorded.v1` into the UTC month of `windowStart`. With
 `BILLING_AUTOMATION_RUN_METERING_ENABLED`, `billing-service__count-automation-runs` counts one run per
-`evt.automation.executed.v1` in the UTC month of `occurredAt`. Both deliver from the start of the
-retained stream when created. A disabled flag never starts its consumer. They are not in the
+`evt.automation.executed.v1` in the UTC month of `occurredAt`. An event is counted only when that
+instant is at or after the metric's `measuredSince`; earlier events, such as those a new durable
+replays from the start of the retained stream, are acknowledged without being counted. An event
+delivered before its metric's start is recorded is refused and redelivered. A disabled flag never
+starts its consumer. They are not in the
 rebuild advisory set: a monthly flow cannot be rebuilt from source pages.
 
 `used` is a lower bound for both metrics (`BillingMonthlyUsage.used`), automation runs included. An
@@ -102,10 +107,13 @@ delivers it, is never counted, and there is no recovery mechanism.
 - A monthly counter is incremented once per source event `id` and never decreases. A plan change
   applies the new allowance at once and the month's counter continues; counters never refuse a
   plan change.
-- `measuredSince` stays while the same durable delivers, including across restarts and while its
-  flag is off, because its undelivered messages stay on the stream. A durable deleted and created
-  again, or lost with its stream, restarts `measuredSince` at its registration. A pause longer than
-  the stream retention also loses events: delete the durable before re-enabling so that
+- `used` leaves out every unit before `measuredSince`: a counted event's instant is at or after it.
+- `measuredSince` is the broker creation time of the metric's durable. It stays while the same
+  durable delivers, including across restarts and while its flag is off, because its undelivered
+  messages stay on the stream. A durable deleted and created again, or lost with its stream,
+  restarts `measuredSince` at its new creation time and drops the metric's counters of that month and
+  later, at start-up or at the first read after the identity check expires. A pause longer than the
+  stream retention also loses events: delete the durable before re-enabling so that
   `measuredSince` restarts.
 
 ## Transactions
@@ -125,11 +133,14 @@ existing observations and one upsert to write accepted observations before advan
 Promotion requires both scans to finish, JetStream to confirm continuity for all six consumers, and identical clear advisory latch observations before and after the rebuild. A changed latch identity or sequence invalidates the affected generation, even after an advisory is purged. Unknown latch state delays certification and reads without invalidating a generation. Legacy generations without latch evidence are rebuilt. The evidence lives in its own `usage_generations` columns, `start_advisory` for a candidate's start and `certified_advisory` for a promoted generation, outside the JSON checkpoint, so a previous release rewriting that checkpoint during a rollout keeps it; a generation that release promotes has none and is rebuilt once.
 An unavailable source or broker leaves the tenant eligible for a later retry.
 
-`RecordMonthlyUsage` joins the kit's receipt transaction in the event's tenant: the processed id
-and the upsert of the counter commit together, so a redelivery adds nothing. `StartMonthlyMetering`
-runs after the durable is registered, so a failed registration leaves no start. It reads the
-durable's broker creation time through the kit and upserts the start in one system statement: the
-same identity keeps the stored start, a new or different one takes the database time.
+`RecordMonthlyUsage` joins the kit's receipt transaction in the event's tenant: it takes a shared
+lock on the metric's start, compares the event with it and upserts the counter, so the processed id
+and the increment commit together and a redelivery adds nothing. `StartMonthlyMetering` runs after
+the durable is registered, so a failed registration leaves no start. Starting, and the identity
+check of each read, restart a measurement in one system transaction: lock the start row, set the
+new creation time and delete the metric's counters from that month on. An increment either
+commits before the restart and is deleted with the old measurement, or waits and is checked
+against the new start. The deletion spans every organization's rows of the metric.
 
 ## Decisions
 
@@ -137,10 +148,9 @@ same identity keeps the stored start, a new or different one takes the database 
 - Storage uses the verified size when an attachment becomes ready, so reservations do not increment
   measured storage usage.
 - `measuredSince` is per deployment, not per organization: an organization created later was counted
-  from its first event. Counters may also include events of the month retained before the start,
-  which only makes the lower bound closer to the real use.
-- Recreation is detected at registration by comparing the durable's broker creation time with the
-  stored one. A durable the kit recreates while the application runs replays the retained stream and
-  is detected at the next start.
+  from its first event.
+- The start is a broker fact, the durable's creation time, not the time Billing noticed it. Events a
+  recreated durable delivers before the restart is recorded can be dropped with the old
+  measurement; that only lowers a lower bound.
 - A metric that is not measured now answers `503` rather than stale counters or a zero count with an
   invented `measuredSince`: the contract returns 503 when the counters are unavailable.

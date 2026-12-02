@@ -1,8 +1,7 @@
 import type { DatabaseSchema, TenantTransactionRunner } from '@cadenway/nest-common/database';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 
 import type { MonthlyCounter } from '../../../../../application/models/monthly/monthly-counter.model.js';
-import type { MonthlyUsageCounterWriter } from '../../../../../application/ports/outbound/persistence/monthly/monthly-usage-counter-writer.port.js';
 import type { MonthlyUsageReader } from '../../../../../application/ports/outbound/persistence/monthly/monthly-usage-reader.port.js';
 import type { MonthlyMetric } from '../../../../../domain/value-objects/monthly/monthly-metric.value-object.js';
 import {
@@ -16,45 +15,14 @@ function isMonthlyMetric(value: string): value is MonthlyMetric {
   return (metrics as readonly string[]).includes(value);
 }
 
-/** Reads and increments the monthly counters in the signed organization's tenant transaction. */
-export class DrizzleMonthlyUsageRepository
-  implements MonthlyUsageReader, MonthlyUsageCounterWriter
-{
+/** Reads the monthly counters and the metering starts in the signed organization's tenant transaction. */
+export class DrizzleMonthlyUsageRepository implements MonthlyUsageReader {
   // #region Constructor
-  /** Receives the runner that joins the kit's receipt transaction when one is open. */
+  /** Receives the tenant runner of the request context. */
   public constructor(private readonly tenant: TenantTransactionRunner<DatabaseSchema>) {}
   // #endregion
 
   // #region Methods
-  /** Upserts the counter row and adds the units with one statement, bumping its version. */
-  public add(
-    organizationId: string,
-    metric: MonthlyMetric,
-    periodStart: Date,
-    units: number,
-  ): Promise<void> {
-    return this.tenant.run(async (scope) => {
-      if (scope.kind !== 'tenant' || scope.organizationId !== organizationId) {
-        throw new Error('Monthly usage organization does not match its tenant scope.');
-      }
-      await scope.db
-        .insert(usagePeriodCounters)
-        .values({ organizationId, metric, periodStart, used: units })
-        .onConflictDoUpdate({
-          target: [
-            usagePeriodCounters.organizationId,
-            usagePeriodCounters.periodStart,
-            usagePeriodCounters.metric,
-          ],
-          set: {
-            used: sql`${usagePeriodCounters.used} + excluded.used`,
-            version: sql`${usagePeriodCounters.version} + 1`,
-            updatedAt: sql`now()`,
-          },
-        });
-    });
-  }
-
   /** Reads the month's counters and the deployment's metering starts; a missing row counts zero. */
   public read(
     organizationId: string,

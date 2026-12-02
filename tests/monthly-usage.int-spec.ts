@@ -7,6 +7,7 @@ import { InternalTokenSigner, loadConfig, runWithOrganizationContext } from '@ca
 import type { Ed25519PrivateJwk, Ed25519PublicJwk } from '@cadenway/nest-common';
 import { SystemTransactionRunner, TenantTransactionRunner } from '@cadenway/nest-common/database';
 import type { DatabaseSchema } from '@cadenway/nest-common/database';
+import { EventConsumers } from '@cadenway/nest-messaging';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
@@ -18,6 +19,8 @@ import { AppModule, createBillingApplication } from '../src/app.module.js';
 import { appConfigSchema } from '../src/config/app-config.js';
 import { GetMonthlyAllowances } from '../src/modules/plans/public/catalog/get-monthly-allowances.js';
 import { GetMonthlyUsage } from '../src/modules/usage/application/use-cases/queries/monthly/get-monthly-usage/get-monthly-usage.use-case.js';
+import { JetStreamMeteringDurableAdapter } from '../src/modules/usage/infrastructure/adapters/jetstream/jetstream-metering-durable.adapter.js';
+import { DrizzleMeteringStartRepository } from '../src/modules/usage/infrastructure/persistence/drizzle/repositories/monthly/drizzle-metering-start.repository.js';
 import { DrizzleMonthlyUsageRepository } from '../src/modules/usage/infrastructure/persistence/drizzle/repositories/monthly/drizzle-monthly-usage.repository.js';
 
 const composeFile = fileURLToPath(new URL('../compose.dev.yaml', import.meta.url));
@@ -31,6 +34,19 @@ const teamOrganizationId = '01938f6e-0000-7000-8000-000000000002';
 /** Camille Martin (CM), the owner the gateway signs in as. */
 const camilleMartinId = '01938f6e-8a42-7d5b-b2c9-5e1f3a6d9c24';
 const apiTokenId = '019a7005-6f7a-7b8c-9d0e-1f2a3b4c5d71';
+
+interface CounterRow {
+  readonly metric: string;
+  readonly period_start: Date;
+  readonly used: number;
+  readonly version: number;
+}
+
+interface StartRow {
+  readonly metric: string;
+  readonly started_at: Date;
+  readonly consumer_created_at: string | null;
+}
 
 function compose(...args: readonly string[]): string {
   return execFileSync(
@@ -64,6 +80,10 @@ function publish(subject: string, payload: unknown): void {
   compose('exec', '-T', 'nats-streams', 'nats', 'pub', subject, JSON.stringify(payload));
 }
 
+function deleteDurable(name: string): void {
+  compose('exec', '-T', 'nats-streams', 'nats', 'consumer', 'rm', 'EVENTS', name, '--force');
+}
+
 /** Midnight UTC on the first day of the month `offset` months after the current one. */
 function monthStart(offset: number): Date {
   const now = new Date();
@@ -74,11 +94,10 @@ function apiUsage(
   organizationId: string,
   windowStart: Date,
   calls: number,
-  id: string = randomUUID(),
 ): Record<string, unknown> {
-  const windowEnd = new Date(Math.min(windowStart.getTime() + 30_000, monthStart(1).getTime()));
+  const windowEnd = new Date(windowStart.getTime() + 30_000);
   return {
-    id,
+    id: randomUUID(),
     occurredAt: windowEnd.toISOString(),
     organizationId,
     actor: { type: 'system', id: 'api-gateway' },
@@ -90,14 +109,10 @@ function apiUsage(
   };
 }
 
-function automationRun(
-  organizationId: string,
-  occurredAt: Date,
-  id: string = randomUUID(),
-): Record<string, unknown> {
+function automationRun(organizationId: string, occurredAt: Date): Record<string, unknown> {
   const ruleId = randomUUID();
   return {
-    id,
+    id: randomUUID(),
     occurredAt: occurredAt.toISOString(),
     organizationId,
     actor: { type: 'automation', id: ruleId },
@@ -112,6 +127,10 @@ function automationRun(
 
 describe('monthly API call and automation run counters', () => {
   const gateway = keyPair();
+  // Published before the durables exist, earlier in the month than their creation.
+  const earlier = new Date(Math.max(monthStart(0).getTime(), Date.now() - 600_000));
+  const retainedApiUsage = apiUsage(atelierNordId, earlier, 5);
+  const retainedRun = automationRun(atelierNordId, earlier);
   let app: NestExpressApplication | undefined;
   let migrator: pg.Pool | undefined;
   let started = false;
@@ -134,8 +153,8 @@ describe('monthly API call and automation run counters', () => {
     });
     await migrate(drizzle({ client: migrator }), { migrationsFolder });
 
-    // Retained before the durable exists: `deliverPolicy: 'all'` still counts it.
-    publish('evt.api-usage.recorded.v1', apiUsage(atelierNordId, monthStart(0), 5));
+    publish('evt.api-usage.recorded.v1', retainedApiUsage);
+    publish('evt.automation.executed.v1', retainedRun);
 
     vi.stubEnv('PORT', '3012');
     vi.stubEnv('LOG_PRETTY', 'false');
@@ -154,6 +173,16 @@ describe('monthly API call and automation run counters', () => {
     await startBilling({ apiCalls: true, automationRuns: true });
   });
 
+  afterAll(async () => {
+    try {
+      await app?.close();
+      await migrator?.end();
+    } finally {
+      vi.unstubAllEnvs();
+      if (started) compose('down', '--volumes', '--remove-orphans');
+    }
+  });
+
   /** Starts Billing with the given metering flags, as a new deployment revision would. */
   async function startBilling(metering: {
     readonly apiCalls: boolean;
@@ -169,28 +198,6 @@ describe('monthly API call and automation run counters', () => {
     await next.listen(0, '127.0.0.1');
     app = next;
   }
-
-  async function meteringStarts(): Promise<
-    readonly { metric: string; started_at: Date; consumer_created_at: string | null }[]
-  > {
-    if (migrator === undefined) throw new Error('PostgreSQL did not start.');
-    const result = await migrator.query<{
-      metric: string;
-      started_at: Date;
-      consumer_created_at: string | null;
-    }>('select metric, started_at, consumer_created_at from usage_metering_starts order by metric');
-    return result.rows;
-  }
-
-  afterAll(async () => {
-    try {
-      await app?.close();
-      await migrator?.end();
-    } finally {
-      vi.unstubAllEnvs();
-      if (started) compose('down', '--volumes', '--remove-orphans');
-    }
-  });
 
   function service(): NestExpressApplication {
     if (app === undefined) throw new Error('Billing did not start.');
@@ -211,96 +218,117 @@ describe('monthly API call and automation run counters', () => {
       .set('Authorization', `Bearer ${token}`);
   }
 
-  async function counterRows(
-    organizationId: string,
-  ): Promise<readonly { metric: string; period_start: Date; used: number; version: number }[]> {
-    const system = service().get<SystemTransactionRunner<DatabaseSchema>>(SystemTransactionRunner);
-    const result = await system.run(
-      (scope) =>
-        scope.client.query(
-          `select metric, period_start, used::int as used, version::int as version
-             from usage_period_counters where organization_id = $1
-            order by metric, period_start`,
-          [organizationId],
-        ),
-      { readOnly: true },
-    );
-    return result.rows as { metric: string; period_start: Date; used: number; version: number }[];
+  async function counterRows(organizationId: string, metric?: string): Promise<CounterRow[]> {
+    if (migrator === undefined) throw new Error('PostgreSQL did not start.');
+    const client = await migrator.connect();
+    try {
+      await client.query('begin');
+      await client.query("set local app.system_access = 'on'");
+      const result = await client.query<CounterRow>(
+        `select metric, period_start, used::int as used, version::int as version
+           from usage_period_counters
+          where organization_id = $1 and ($2::text is null or metric = $2)
+          order by metric, period_start`,
+        [organizationId, metric ?? null],
+      );
+      await client.query('commit');
+      return result.rows;
+    } finally {
+      client.release();
+    }
   }
 
-  async function processed(eventId: string): Promise<number> {
+  async function meteringStarts(): Promise<StartRow[]> {
+    if (migrator === undefined) throw new Error('PostgreSQL did not start.');
+    const result = await migrator.query<StartRow>(
+      'select metric, started_at, consumer_created_at from usage_metering_starts order by metric',
+    );
+    return result.rows;
+  }
+
+  async function startOf(metric: string): Promise<StartRow> {
+    const start = (await meteringStarts()).find((row) => row.metric === metric);
+    if (start === undefined) throw new Error(`No start for ${metric}.`);
+    return start;
+  }
+
+  async function processed(eventId: unknown): Promise<number> {
     const system = service().get<SystemTransactionRunner<DatabaseSchema>>(SystemTransactionRunner);
     const result = await system.run(
       (scope) =>
         scope.client.query(
           'select count(*)::int as count from processed_events where event_id = $1',
-          [eventId],
+          [String(eventId)],
         ),
       { readOnly: true },
     );
     return (result.rows[0] as { readonly count: number } | undefined)?.count ?? -1;
   }
 
-  it('records a start with the identity of each registered durable', async () => {
+  it('starts measuring at the creation of each durable and leaves out retained earlier events', async () => {
+    await expect.poll(() => processed(retainedApiUsage.id), { timeout: 15_000 }).toBe(1);
+    await expect.poll(() => processed(retainedRun.id), { timeout: 15_000 }).toBe(1);
+
     const starts = await meteringStarts();
     expect(starts.map(({ metric }) => metric)).toEqual(['api-calls', 'automation-runs']);
-    for (const start of starts) expect(start.consumer_created_at).toEqual(expect.any(String));
+    for (const start of starts) {
+      if (start.consumer_created_at === null) throw new Error('No durable identity.');
+      // The start is the broker's creation time of the durable, at millisecond resolution here.
+      expect(start.started_at.getTime()).toBe(
+        Math.floor(new Date(start.consumer_created_at).getTime()),
+      );
+      expect(start.started_at.getTime()).toBeGreaterThan(earlier.getTime());
+    }
+    expect(await counterRows(atelierNordId)).toEqual([]);
+
+    const response = await usageOf(atelierNordId);
+    expect(response.status).toBe(200);
+    expect(GetBillingUsageInternalResponse.parse(response.body)).toMatchObject({
+      apiCalls: { used: 0, measuredSince: starts[0]?.started_at.toISOString() },
+      automationRuns: { used: 0, measuredSince: starts[1]?.started_at.toISOString() },
+    });
   });
 
   it('counts each API usage record once, in the UTC month of its window start', async () => {
-    const duplicate = apiUsage(atelierNordId, new Date(monthStart(0).getTime() + 60_000), 42);
+    const duplicate = apiUsage(atelierNordId, new Date(), 42);
     publish('evt.api-usage.recorded.v1', duplicate);
     publish('evt.api-usage.recorded.v1', duplicate);
-    // The last window of the previous month closes at midnight and belongs to that month.
-    const boundary = apiUsage(atelierNordId, new Date(monthStart(0).getTime() - 30_000), 7);
-    publish('evt.api-usage.recorded.v1', boundary);
+    // The last window of the month closes at midnight and belongs to the month it started in.
+    const lastWindow = apiUsage(atelierNordId, new Date(monthStart(1).getTime() - 30_000), 7);
+    publish('evt.api-usage.recorded.v1', lastWindow);
+    const nextMonth = apiUsage(atelierNordId, monthStart(1), 3);
+    publish('evt.api-usage.recorded.v1', nextMonth);
 
+    await expect.poll(() => processed(nextMonth.id), { timeout: 15_000 }).toBe(1);
     await expect
-      .poll(() => processed(String(boundary.id)), { timeout: 15_000, interval: 100 })
-      .toBe(1);
-    await expect
-      .poll(() => processed(String(duplicate.id)), { timeout: 15_000, interval: 100 })
-      .toBe(1);
-    await expect
-      .poll(
-        async () =>
-          (await counterRows(atelierNordId)).filter(({ metric }) => metric === 'api-calls'),
-        { timeout: 15_000, interval: 250 },
-      )
+      .poll(() => counterRows(atelierNordId, 'api-calls'), { timeout: 15_000, interval: 250 })
       .toEqual([
-        { metric: 'api-calls', period_start: monthStart(-1), used: 7, version: 1 },
-        { metric: 'api-calls', period_start: monthStart(0), used: 47, version: 2 },
+        { metric: 'api-calls', period_start: monthStart(0), used: 49, version: 2 },
+        { metric: 'api-calls', period_start: monthStart(1), used: 3, version: 1 },
       ]);
   });
 
-  it('counts each automation execution once, in the UTC month it occurred', async () => {
-    const duplicate = automationRun(atelierNordId, new Date(monthStart(0).getTime() + 1_000));
+  it('counts each automation execution once, from the start of the measurement', async () => {
+    const duplicate = automationRun(atelierNordId, new Date());
     publish('evt.automation.executed.v1', duplicate);
     publish('evt.automation.executed.v1', duplicate);
-    publish('evt.automation.executed.v1', automationRun(atelierNordId, monthStart(0)));
-    const previous = automationRun(atelierNordId, new Date(monthStart(0).getTime() - 1));
-    publish('evt.automation.executed.v1', previous);
+    publish('evt.automation.executed.v1', automationRun(atelierNordId, new Date()));
+    const start = await startOf('automation-runs');
+    const beforeStart = automationRun(atelierNordId, new Date(start.started_at.getTime() - 1));
+    publish('evt.automation.executed.v1', beforeStart);
 
-    await expect.poll(() => processed(String(previous.id)), { timeout: 15_000 }).toBe(1);
+    await expect.poll(() => processed(beforeStart.id), { timeout: 15_000 }).toBe(1);
     await expect
-      .poll(
-        async () =>
-          (await counterRows(atelierNordId)).filter(({ metric }) => metric === 'automation-runs'),
-        { timeout: 15_000, interval: 250 },
-      )
-      .toEqual([
-        { metric: 'automation-runs', period_start: monthStart(-1), used: 1, version: 1 },
-        { metric: 'automation-runs', period_start: monthStart(0), used: 2, version: 2 },
-      ]);
+      .poll(() => counterRows(atelierNordId, 'automation-runs'), {
+        timeout: 15_000,
+        interval: 250,
+      })
+      .toEqual([{ metric: 'automation-runs', period_start: monthStart(0), used: 2, version: 2 }]);
   });
 
   it('serves the Free counters of the current month with the Free allowances', async () => {
-    if (migrator === undefined) throw new Error('PostgreSQL did not start.');
-    const starts = await migrator.query<{ metric: string; started_at: Date }>(
-      'select metric, started_at from usage_metering_starts order by metric',
-    );
-    const since = (metric: string): string | undefined =>
-      starts.rows.find((row) => row.metric === metric)?.started_at.toISOString();
+    const apiStart = await startOf('api-calls');
+    const runStart = await startOf('automation-runs');
 
     const response = await usageOf(atelierNordId);
 
@@ -309,14 +337,14 @@ describe('monthly API call and automation run counters', () => {
     expect(GetBillingUsageInternalResponse.parse(response.body)).toEqual({
       period: { start: monthStart(0).toISOString(), end: monthStart(1).toISOString() },
       apiCalls: {
-        used: 47,
+        used: 49,
         allowance: { kind: 'limited', limit: 10_000 },
-        measuredSince: since('api-calls'),
+        measuredSince: apiStart.started_at.toISOString(),
       },
       automationRuns: {
         used: 2,
         allowance: { kind: 'unlimited' },
-        measuredSince: since('automation-runs'),
+        measuredSince: runStart.started_at.toISOString(),
       },
     });
   });
@@ -330,9 +358,9 @@ describe('monthly API call and automation run counters', () => {
         [teamOrganizationId],
       ),
     );
-    const run = automationRun(teamOrganizationId, new Date(monthStart(0).getTime() + 5_000));
+    const run = automationRun(teamOrganizationId, new Date());
     publish('evt.automation.executed.v1', run);
-    await expect.poll(() => processed(String(run.id)), { timeout: 15_000 }).toBe(1);
+    await expect.poll(() => processed(run.id), { timeout: 15_000 }).toBe(1);
 
     const response = await usageOf(teamOrganizationId);
 
@@ -375,10 +403,16 @@ describe('monthly API call and automation run counters', () => {
 
   it('refers Enterprise allowances to the contract with the recorded counters', async () => {
     const tenant = service().get<TenantTransactionRunner<DatabaseSchema>>(TenantTransactionRunner);
+    const system = service().get<SystemTransactionRunner<DatabaseSchema>>(SystemTransactionRunner);
     const allowances = new GetMonthlyAllowances();
     const usage = new GetMonthlyUsage(
       new DrizzleMonthlyUsageRepository(tenant),
       { read: () => Promise.resolve(allowances.execute({ plan: 'enterprise' })) },
+      new JetStreamMeteringDurableAdapter(service().get(EventConsumers), {
+        'api-calls': 'count-api-usage',
+        'automation-runs': 'count-automation-runs',
+      }),
+      new DrizzleMeteringStartRepository(system),
       { apiCalls: true, automationRuns: true },
       () => new Date(),
     );
@@ -394,34 +428,14 @@ describe('monthly API call and automation run counters', () => {
     );
 
     expect(result).toMatchObject({
-      apiCalls: { used: 47, allowance: { kind: 'contract' } },
+      apiCalls: { used: 49, allowance: { kind: 'contract' } },
       automationRuns: { used: 2, allowance: { kind: 'contract' } },
     });
   });
 
-  it('answers 503 while a metric has never been consumed', async () => {
-    if (migrator === undefined) throw new Error('PostgreSQL did not start.');
-    const [start] = (
-      await migrator.query<{ started_at: Date; consumer_created_at: string | null }>(
-        `delete from usage_metering_starts where metric = 'automation-runs'
-         returning started_at, consumer_created_at`,
-      )
-    ).rows;
-    try {
-      const response = await usageOf(atelierNordId);
-      expect(response.status).toBe(503);
-      expect(response.body).toMatchObject({ code: 'billing.unavailable' });
-      expect(response.headers['cache-control']).toBe('private, no-store');
-    } finally {
-      await migrator.query(
-        `insert into usage_metering_starts (metric, started_at, consumer_created_at)
-         values ('automation-runs', $1, $2)`,
-        [start?.started_at, start?.consumer_created_at],
-      );
-    }
-  });
-  it('answers 503 while a metric is not metered and keeps its start while its durable survives', async () => {
-    const before = await meteringStarts();
+  it('answers 503 while a metric is not metered, and resets nothing when the same durable resumes', async () => {
+    const startsBefore = await meteringStarts();
+    const apiBefore = await counterRows(atelierNordId, 'api-calls');
     await startBilling({ apiCalls: true, automationRuns: false });
 
     const unavailable = await usageOf(atelierNordId);
@@ -430,55 +444,73 @@ describe('monthly API call and automation run counters', () => {
     expect(unavailable.headers['cache-control']).toBe('private, no-store');
 
     // An execution published while the consumer is stopped stays on the stream for its durable.
-    const paused = automationRun(atelierNordId, new Date(monthStart(0).getTime() + 9_000));
+    const paused = automationRun(atelierNordId, new Date());
     publish('evt.automation.executed.v1', paused);
     await startBilling({ apiCalls: true, automationRuns: true });
 
-    await expect.poll(() => processed(String(paused.id)), { timeout: 15_000 }).toBe(1);
-    expect(await meteringStarts()).toEqual(before);
+    await expect.poll(() => processed(paused.id), { timeout: 15_000 }).toBe(1);
+    expect(await meteringStarts()).toEqual(startsBefore);
+    expect(await counterRows(atelierNordId, 'api-calls')).toEqual(apiBefore);
     const response = await usageOf(atelierNordId);
     expect(response.status).toBe(200);
     expect(GetBillingUsageInternalResponse.parse(response.body).automationRuns).toMatchObject({
       used: 3,
-      measuredSince: before
-        .find(({ metric }) => metric === 'automation-runs')
-        ?.started_at.toISOString(),
+      measuredSince: startsBefore[1]?.started_at.toISOString(),
     });
   });
 
-  it('restarts measuredSince when a durable was deleted and created again', async () => {
-    const before = await meteringStarts();
+  it('restarts the measurement when a durable is created again while Billing runs', async () => {
+    const before = await startOf('api-calls');
+    const runsBefore = await counterRows(atelierNordId, 'automation-runs');
+    deleteDurable('billing-service__count-api-usage');
+
+    // The kit recreates the durable; the next read past the identity cache restarts coverage.
+    await expect
+      .poll(
+        async () => {
+          const response = await usageOf(atelierNordId);
+          if (response.status !== 200) return null;
+          return GetBillingUsageInternalResponse.parse(response.body).apiCalls.measuredSince;
+        },
+        { timeout: 90_000, interval: 1_000 },
+      )
+      .not.toBe(before.started_at.toISOString());
+
+    const after = await startOf('api-calls');
+    expect(after.consumer_created_at).not.toBe(before.consumer_created_at);
+    expect(after.started_at.getTime()).toBeGreaterThan(before.started_at.getTime());
+    // The current and later months restart empty; the replayed stream adds nothing before the start.
+    expect(await counterRows(atelierNordId, 'api-calls')).toEqual([]);
+    expect(await counterRows(atelierNordId, 'automation-runs')).toEqual(runsBefore);
+
+    const counted = apiUsage(atelierNordId, new Date(), 11);
+    publish('evt.api-usage.recorded.v1', counted);
+    await expect
+      .poll(
+        async () =>
+          GetBillingUsageInternalResponse.parse((await usageOf(atelierNordId)).body).apiCalls,
+        { timeout: 15_000, interval: 250 },
+      )
+      .toEqual({
+        used: 11,
+        allowance: { kind: 'limited', limit: 10_000 },
+        measuredSince: after.started_at.toISOString(),
+      });
+  }, 150_000);
+
+  it('restarts the measurement at start-up when a durable was deleted while Billing stopped', async () => {
+    const before = await startOf('automation-runs');
+    const apiBefore = await startOf('api-calls');
     await app?.close();
     app = undefined;
-    compose(
-      'exec',
-      '-T',
-      'nats-streams',
-      'nats',
-      'consumer',
-      'rm',
-      'EVENTS',
-      'billing-service__count-api-usage',
-      '--force',
-    );
+    deleteDurable('billing-service__count-automation-runs');
     await startBilling({ apiCalls: true, automationRuns: true });
 
-    const after = await meteringStarts();
-    const apiBefore = before.find(({ metric }) => metric === 'api-calls');
-    const apiAfter = after.find(({ metric }) => metric === 'api-calls');
-    if (apiBefore === undefined || apiAfter === undefined) throw new Error('Missing start.');
-    expect(apiAfter.consumer_created_at).not.toBe(apiBefore.consumer_created_at);
-    expect(apiAfter.started_at.getTime()).toBeGreaterThan(apiBefore.started_at.getTime());
-    expect(after.find(({ metric }) => metric === 'automation-runs')).toEqual(
-      before.find(({ metric }) => metric === 'automation-runs'),
-    );
-
-    const response = await usageOf(atelierNordId);
-    expect(response.status).toBe(200);
-    // The new durable replays the retained stream; the receipt keeps each event id counted once.
-    expect(GetBillingUsageInternalResponse.parse(response.body).apiCalls).toMatchObject({
-      used: 47,
-      measuredSince: apiAfter.started_at.toISOString(),
-    });
+    const after = await startOf('automation-runs');
+    expect(after.consumer_created_at).not.toBe(before.consumer_created_at);
+    expect(after.started_at.getTime()).toBeGreaterThan(before.started_at.getTime());
+    expect(await startOf('api-calls')).toEqual(apiBefore);
+    expect(await counterRows(atelierNordId, 'automation-runs')).toEqual([]);
+    expect(await counterRows(atelierNordId, 'api-calls')).not.toEqual([]);
   });
 });

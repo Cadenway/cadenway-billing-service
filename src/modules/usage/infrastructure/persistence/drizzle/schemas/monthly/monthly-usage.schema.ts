@@ -50,9 +50,9 @@ export const usagePeriodCounters = pgTable(
 ).enableRLS();
 
 /**
- * When this deployment started consuming the source events of each monthly metric without a gap,
- * with the creation time of the durable consumer that has delivered them since. A recreated durable
- * restarts `started_at`. It holds no organization data, like the kit's `processed_events`, so it has
+ * The start of each monthly metric's measurement: the broker creation time of the durable consumer
+ * that delivers it, kept as received (`consumer_created_at`) and as an instant (`started_at`). A
+ * recreated durable restarts both. It holds no organization data, like the kit's `processed_events`, so it has
  * no row-level security.
  */
 export const usageMeteringStarts = pgTable(
