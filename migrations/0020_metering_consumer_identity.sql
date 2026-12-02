@@ -1,0 +1,2 @@
+ALTER TABLE "usage_metering_starts" ADD COLUMN "consumer_created_at" text;--> statement-breakpoint
+ALTER TABLE "usage_metering_starts" ADD CONSTRAINT "usage_metering_starts_consumer_created_at_check" CHECK ("usage_metering_starts"."consumer_created_at" is null or length("usage_metering_starts"."consumer_created_at") between 1 and 64);

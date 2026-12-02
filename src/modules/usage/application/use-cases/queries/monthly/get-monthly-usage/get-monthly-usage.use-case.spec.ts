@@ -7,6 +7,7 @@ import { GetMonthlyUsage } from './get-monthly-usage.use-case.js';
 
 const atelierNordId = '01938f6e-6d1a-7c3e-9a51-2f0c4b8d7e10';
 const measuredSince = new Date('2026-12-01T00:00:00Z');
+const measuring = { apiCalls: true, automationRuns: true } as const;
 const team: MonthlyAllowances = {
   apiCalls: { kind: 'limited', limit: 500_000 },
   automationRuns: { kind: 'limited', limit: 10_000 },
@@ -30,6 +31,7 @@ describe('GetMonthlyUsage', () => {
     const usage = new GetMonthlyUsage(
       reader,
       allowances,
+      measuring,
       () => new Date('2026-12-31T23:59:59.999Z'),
     );
 
@@ -47,6 +49,7 @@ describe('GetMonthlyUsage', () => {
     const usage = new GetMonthlyUsage(
       reader,
       { read: () => Promise.resolve(team) },
+      measuring,
       () => new Date('2027-01-01T00:00:00Z'),
     );
 
@@ -69,6 +72,7 @@ describe('GetMonthlyUsage', () => {
       const usage = new GetMonthlyUsage(
         counters(apiCalls, automationRuns),
         allowances,
+        measuring,
         () => new Date('2026-12-02T09:15:00Z'),
       );
 
@@ -77,10 +81,32 @@ describe('GetMonthlyUsage', () => {
     },
   );
 
+  it.each([
+    ['API call', { apiCalls: false, automationRuns: true }],
+    ['automation run', { apiCalls: true, automationRuns: false }],
+  ])(
+    'is unavailable while %s metering is disabled, whatever was recorded before',
+    async (_metric, metering: { readonly apiCalls: boolean; readonly automationRuns: boolean }) => {
+      const reader = counters({ used: 5, measuredSince }, { used: 2, measuredSince });
+      const allowances = { read: vi.fn(() => Promise.resolve(team)) };
+      const usage = new GetMonthlyUsage(
+        reader,
+        allowances,
+        metering,
+        () => new Date('2026-12-02T09:15:00Z'),
+      );
+
+      await expect(usage.execute({ organizationId: atelierNordId })).resolves.toBeNull();
+      expect(reader.read).not.toHaveBeenCalled();
+      expect(allowances.read).not.toHaveBeenCalled();
+    },
+  );
+
   it('rejects when the current plan cannot be read', async () => {
     const usage = new GetMonthlyUsage(
       counters({ used: 0, measuredSince }, { used: 0, measuredSince }),
       { read: () => Promise.reject(new Error('plan unavailable')) },
+      measuring,
       () => new Date('2026-12-02T09:15:00Z'),
     );
 

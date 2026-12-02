@@ -37,7 +37,7 @@ import { z } from 'zod';
  * - `BILLING_USAGE_ENABLED` enables the projection worker and retained event consumers.
  * - `BILLING_API_USAGE_METERING_ENABLED` and `BILLING_AUTOMATION_RUN_METERING_ENABLED` start the
  *   durables that count monthly API calls and automation runs; a disabled metric's consumer never
- *   starts, and the counters it recorded stay readable.
+ *   starts, and `getBillingUsageInternal` answers 503 while either flag is off.
  * - `BILLING_STRIPE_WEBHOOK_MODE` and `BILLING_STRIPE_WEBHOOK_SECRETS` select the verified
  *   delivery mode and active endpoint keys.
  * - `BILLING_STRIPE_SETTLEMENT_ENABLED`, `BILLING_STRIPE_API_KEY` and

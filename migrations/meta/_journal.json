@@ -141,6 +141,13 @@
       "when": 1796173458533,
       "tag": "0019_monthly_usage_counters",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796174128414,
+      "tag": "0020_metering_consumer_identity",
+      "breakpoints": true
     }
   ]
 }

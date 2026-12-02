@@ -11,6 +11,7 @@ import type { EventConsumers } from '@cadenway/nest-messaging';
 import type { OnApplicationBootstrap } from '@nestjs/common';
 
 import type { RecordMonthlyUsage } from '../../../../application/use-cases/commands/monthly/record-monthly-usage/record-monthly-usage.use-case.js';
+import type { StartMonthlyMeteringInput } from '../../../../application/use-cases/commands/monthly/start-monthly-metering/start-monthly-metering.input.js';
 import type { StartMonthlyMetering } from '../../../../application/use-cases/commands/monthly/start-monthly-metering/start-monthly-metering.use-case.js';
 
 /** Local name of the durable that sums `api-usage.recorded.v1` into monthly API calls. */
@@ -38,12 +39,15 @@ export interface MonthlyMeteringFlags {
  * These durables stay outside the usage rebuild advisory set (`usageObservationHandlerNames`): a
  * monthly flow cannot be rebuilt from Organization or Storage pages, so a terminated delivery only
  * lowers the counter, which the contract defines as a lower bound.
+ *
+ * A metric's start is recorded only once its durable is registered, with the durable's broker
+ * creation time: a failed registration leaves no start, and a durable created again restarts it.
  */
 export class MonthlyUsageEventsHandler implements OnApplicationBootstrap {
   // #region Constructor
   /** Uses the kit consumer, the counter and the start registry, and the per-metric flags. */
   public constructor(
-    private readonly consumers: Pick<EventConsumers, 'subscribe'>,
+    private readonly consumers: Pick<EventConsumers, 'subscribe' | 'readProgress'>,
     private readonly record: Pick<RecordMonthlyUsage, 'execute'>,
     private readonly start: Pick<StartMonthlyMetering, 'execute'>,
     private readonly flags: MonthlyMeteringFlags,
@@ -51,10 +55,9 @@ export class MonthlyUsageEventsHandler implements OnApplicationBootstrap {
   // #endregion
 
   // #region Methods
-  /** Records each enabled metric's first start, then registers its durable; a disabled one never starts. */
+  /** Registers each enabled metric's durable, then records its start; a disabled one never starts. */
   public async onApplicationBootstrap(): Promise<void> {
     if (this.flags.apiUsage) {
-      await this.start.execute({ metric: 'api-calls' });
       await this.consumers.subscribe({
         handler: countApiUsageHandlerName,
         schemas: apiGatewayEvents,
@@ -71,9 +74,9 @@ export class MonthlyUsageEventsHandler implements OnApplicationBootstrap {
           context.signal.throwIfAborted();
         },
       });
+      await this.recordStart('api-calls', countApiUsageHandlerName);
     }
     if (this.flags.automationRuns) {
-      await this.start.execute({ metric: 'automation-runs' });
       await this.consumers.subscribe({
         handler: countAutomationRunsHandlerName,
         schemas: automationEvents,
@@ -90,7 +93,26 @@ export class MonthlyUsageEventsHandler implements OnApplicationBootstrap {
           context.signal.throwIfAborted();
         },
       });
+      await this.recordStart('automation-runs', countAutomationRunsHandlerName);
     }
+  }
+
+  /**
+   * Reads the registered durable's broker identity and records the metric's start with it.
+   *
+   * @throws {Error} When the broker cannot confirm the durable, so the application does not start
+   * counting without a recorded start.
+   */
+  private async recordStart(
+    metric: StartMonthlyMeteringInput['metric'],
+    handler: string,
+  ): Promise<void> {
+    const progress = await this.consumers.readProgress([handler]);
+    const durable = progress?.consumers.find((consumer) => consumer.handler === handler);
+    if (durable === undefined) {
+      throw new Error('The broker did not confirm the monthly usage durable.');
+    }
+    await this.start.execute({ metric, consumerCreatedAt: durable.createdAt });
   }
   // #endregion
 }

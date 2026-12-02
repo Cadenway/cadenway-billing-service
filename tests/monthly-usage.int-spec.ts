@@ -151,13 +151,36 @@ describe('monthly API call and automation run counters', () => {
       'INTERNAL_TOKEN_TRUSTED_ISSUERS',
       JSON.stringify({ 'api-gateway': [gateway.publicJwk] }),
     );
-    vi.stubEnv('BILLING_API_USAGE_METERING_ENABLED', 'true');
-    vi.stubEnv('BILLING_AUTOMATION_RUN_METERING_ENABLED', 'true');
-    app = await createBillingApplication(loadConfig(appConfigSchema), AppModule, {
+    await startBilling({ apiCalls: true, automationRuns: true });
+  });
+
+  /** Starts Billing with the given metering flags, as a new deployment revision would. */
+  async function startBilling(metering: {
+    readonly apiCalls: boolean;
+    readonly automationRuns: boolean;
+  }): Promise<void> {
+    await app?.close();
+    app = undefined;
+    vi.stubEnv('BILLING_API_USAGE_METERING_ENABLED', String(metering.apiCalls));
+    vi.stubEnv('BILLING_AUTOMATION_RUN_METERING_ENABLED', String(metering.automationRuns));
+    const next = await createBillingApplication(loadConfig(appConfigSchema), AppModule, {
       write: (): void => undefined,
     });
-    await app.listen(0, '127.0.0.1');
-  });
+    await next.listen(0, '127.0.0.1');
+    app = next;
+  }
+
+  async function meteringStarts(): Promise<
+    readonly { metric: string; started_at: Date; consumer_created_at: string | null }[]
+  > {
+    if (migrator === undefined) throw new Error('PostgreSQL did not start.');
+    const result = await migrator.query<{
+      metric: string;
+      started_at: Date;
+      consumer_created_at: string | null;
+    }>('select metric, started_at, consumer_created_at from usage_metering_starts order by metric');
+    return result.rows;
+  }
 
   afterAll(async () => {
     try {
@@ -218,12 +241,10 @@ describe('monthly API call and automation run counters', () => {
     return (result.rows[0] as { readonly count: number } | undefined)?.count ?? -1;
   }
 
-  it('records the first start of each metric before its consumer runs', async () => {
-    if (migrator === undefined) throw new Error('PostgreSQL did not start.');
-    const starts = await migrator.query<{ metric: string; started_at: Date }>(
-      'select metric, started_at from usage_metering_starts order by metric',
-    );
-    expect(starts.rows.map(({ metric }) => metric)).toEqual(['api-calls', 'automation-runs']);
+  it('records a start with the identity of each registered durable', async () => {
+    const starts = await meteringStarts();
+    expect(starts.map(({ metric }) => metric)).toEqual(['api-calls', 'automation-runs']);
+    for (const start of starts) expect(start.consumer_created_at).toEqual(expect.any(String));
   });
 
   it('counts each API usage record once, in the UTC month of its window start', async () => {
@@ -358,6 +379,7 @@ describe('monthly API call and automation run counters', () => {
     const usage = new GetMonthlyUsage(
       new DrizzleMonthlyUsageRepository(tenant),
       { read: () => Promise.resolve(allowances.execute({ plan: 'enterprise' })) },
+      { apiCalls: true, automationRuns: true },
       () => new Date(),
     );
 
@@ -380,8 +402,9 @@ describe('monthly API call and automation run counters', () => {
   it('answers 503 while a metric has never been consumed', async () => {
     if (migrator === undefined) throw new Error('PostgreSQL did not start.');
     const [start] = (
-      await migrator.query<{ started_at: Date }>(
-        `delete from usage_metering_starts where metric = 'automation-runs' returning started_at`,
+      await migrator.query<{ started_at: Date; consumer_created_at: string | null }>(
+        `delete from usage_metering_starts where metric = 'automation-runs'
+         returning started_at, consumer_created_at`,
       )
     ).rows;
     try {
@@ -391,9 +414,71 @@ describe('monthly API call and automation run counters', () => {
       expect(response.headers['cache-control']).toBe('private, no-store');
     } finally {
       await migrator.query(
-        `insert into usage_metering_starts (metric, started_at) values ('automation-runs', $1)`,
-        [start?.started_at],
+        `insert into usage_metering_starts (metric, started_at, consumer_created_at)
+         values ('automation-runs', $1, $2)`,
+        [start?.started_at, start?.consumer_created_at],
       );
     }
+  });
+  it('answers 503 while a metric is not metered and keeps its start while its durable survives', async () => {
+    const before = await meteringStarts();
+    await startBilling({ apiCalls: true, automationRuns: false });
+
+    const unavailable = await usageOf(atelierNordId);
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.body).toMatchObject({ code: 'billing.unavailable' });
+    expect(unavailable.headers['cache-control']).toBe('private, no-store');
+
+    // An execution published while the consumer is stopped stays on the stream for its durable.
+    const paused = automationRun(atelierNordId, new Date(monthStart(0).getTime() + 9_000));
+    publish('evt.automation.executed.v1', paused);
+    await startBilling({ apiCalls: true, automationRuns: true });
+
+    await expect.poll(() => processed(String(paused.id)), { timeout: 15_000 }).toBe(1);
+    expect(await meteringStarts()).toEqual(before);
+    const response = await usageOf(atelierNordId);
+    expect(response.status).toBe(200);
+    expect(GetBillingUsageInternalResponse.parse(response.body).automationRuns).toMatchObject({
+      used: 3,
+      measuredSince: before
+        .find(({ metric }) => metric === 'automation-runs')
+        ?.started_at.toISOString(),
+    });
+  });
+
+  it('restarts measuredSince when a durable was deleted and created again', async () => {
+    const before = await meteringStarts();
+    await app?.close();
+    app = undefined;
+    compose(
+      'exec',
+      '-T',
+      'nats-streams',
+      'nats',
+      'consumer',
+      'rm',
+      'EVENTS',
+      'billing-service__count-api-usage',
+      '--force',
+    );
+    await startBilling({ apiCalls: true, automationRuns: true });
+
+    const after = await meteringStarts();
+    const apiBefore = before.find(({ metric }) => metric === 'api-calls');
+    const apiAfter = after.find(({ metric }) => metric === 'api-calls');
+    if (apiBefore === undefined || apiAfter === undefined) throw new Error('Missing start.');
+    expect(apiAfter.consumer_created_at).not.toBe(apiBefore.consumer_created_at);
+    expect(apiAfter.started_at.getTime()).toBeGreaterThan(apiBefore.started_at.getTime());
+    expect(after.find(({ metric }) => metric === 'automation-runs')).toEqual(
+      before.find(({ metric }) => metric === 'automation-runs'),
+    );
+
+    const response = await usageOf(atelierNordId);
+    expect(response.status).toBe(200);
+    // The new durable replays the retained stream; the receipt keeps each event id counted once.
+    expect(GetBillingUsageInternalResponse.parse(response.body).apiCalls).toMatchObject({
+      used: 47,
+      measuredSince: apiAfter.started_at.toISOString(),
+    });
   });
 });

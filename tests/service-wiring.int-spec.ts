@@ -145,7 +145,7 @@ const paymentsTables = [
 const salesTables = ['sales_request_keys', 'sales_requests'] as const;
 
 /** Migrations applied on a clean or upgraded database. */
-const migrationCount = 20;
+const migrationCount = 21;
 const stripeFixtureKey = 'whsec_fixture';
 const stripeTeamPrice = 'price_team_fixture';
 

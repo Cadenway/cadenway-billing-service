@@ -50,19 +50,26 @@ export const usagePeriodCounters = pgTable(
 ).enableRLS();
 
 /**
- * When this deployment first started consuming the source events of each monthly metric. It holds
- * no organization data, like the kit's `processed_events`, so it has no row-level security.
+ * When this deployment started consuming the source events of each monthly metric without a gap,
+ * with the creation time of the durable consumer that has delivered them since. A recreated durable
+ * restarts `started_at`. It holds no organization data, like the kit's `processed_events`, so it has
+ * no row-level security.
  */
 export const usageMeteringStarts = pgTable(
   'usage_metering_starts',
   {
     metric: text('metric').primaryKey(),
     startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+    consumerCreatedAt: text('consumer_created_at'),
   },
   (table) => [
     check(
       'usage_metering_starts_metric_check',
       sql`${table.metric} in ('api-calls', 'automation-runs')`,
+    ),
+    check(
+      'usage_metering_starts_consumer_created_at_check',
+      sql`${table.consumerCreatedAt} is null or length(${table.consumerCreatedAt}) between 1 and 64`,
     ),
   ],
 );

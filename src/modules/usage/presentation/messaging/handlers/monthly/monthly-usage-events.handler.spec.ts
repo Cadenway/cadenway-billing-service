@@ -22,21 +22,44 @@ const context = {
 
 type Registration = Parameters<EventConsumers['subscribe']>[0];
 
-function harness(flags: { readonly apiUsage: boolean; readonly automationRuns: boolean }): {
+function harness(
+  flags: { readonly apiUsage: boolean; readonly automationRuns: boolean },
+  options: { readonly refuse?: string; readonly unconfirmed?: boolean } = {},
+): {
   readonly handler: MonthlyUsageEventsHandler;
   readonly registrations: Registration[];
   readonly record: ReturnType<typeof vi.fn>;
   readonly start: ReturnType<typeof vi.fn>;
+  readonly steps: string[];
 } {
   const registrations: Registration[] = [];
+  const steps: string[] = [];
   const record = vi.fn(() => Promise.resolve());
-  const start = vi.fn(() => Promise.resolve(new Date('2026-12-01T00:00:00Z')));
+  const start = vi.fn((input: { readonly metric: string }) => {
+    steps.push(`start:${input.metric}`);
+    return Promise.resolve(new Date('2026-12-01T00:00:00Z'));
+  });
   const consumers = {
     subscribe: vi.fn((registration: Registration) => {
+      steps.push(`subscribe:${registration.handler}`);
+      if (registration.handler === options.refuse)
+        return Promise.reject(new Error('The broker cannot supply the consumer.'));
       registrations.push(registration);
       return Promise.resolve();
     }),
-  } as unknown as Pick<EventConsumers, 'subscribe'>;
+    readProgress: vi.fn((handlers: readonly string[]) =>
+      Promise.resolve(
+        options.unconfirmed === true
+          ? undefined
+          : {
+              consumers: handlers.map((handler) => ({
+                handler,
+                createdAt: `2026-12-02T01:55:00.123456789Z/${handler}`,
+              })),
+            },
+      ),
+    ),
+  } as unknown as Pick<EventConsumers, 'subscribe' | 'readProgress'>;
   return {
     handler: new MonthlyUsageEventsHandler(
       consumers,
@@ -47,6 +70,7 @@ function harness(flags: { readonly apiUsage: boolean; readonly automationRuns: b
     registrations,
     record,
     start,
+    steps,
   };
 }
 
@@ -60,12 +84,34 @@ describe('MonthlyUsageEventsHandler', () => {
     expect(start).not.toHaveBeenCalled();
   });
 
-  it('records the start of each enabled metric before registering its durable', async () => {
-    const { handler, registrations, start } = harness({ apiUsage: true, automationRuns: true });
+  it('records the start of each enabled metric with its durable identity after registering it', async () => {
+    const { handler, registrations, start, steps } = harness({
+      apiUsage: true,
+      automationRuns: true,
+    });
 
     await handler.onApplicationBootstrap();
 
-    expect(start.mock.calls).toEqual([[{ metric: 'api-calls' }], [{ metric: 'automation-runs' }]]);
+    expect(steps).toEqual([
+      'subscribe:count-api-usage',
+      'start:api-calls',
+      'subscribe:count-automation-runs',
+      'start:automation-runs',
+    ]);
+    expect(start.mock.calls).toEqual([
+      [
+        {
+          metric: 'api-calls',
+          consumerCreatedAt: '2026-12-02T01:55:00.123456789Z/count-api-usage',
+        },
+      ],
+      [
+        {
+          metric: 'automation-runs',
+          consumerCreatedAt: '2026-12-02T01:55:00.123456789Z/count-automation-runs',
+        },
+      ],
+    ]);
     expect(
       registrations.map(({ handler: name, event, deliverPolicy }) => ({
         name,
@@ -76,6 +122,26 @@ describe('MonthlyUsageEventsHandler', () => {
       { name: 'count-api-usage', event: API_USAGE_RECORDED_V1, deliverPolicy: 'all' },
       { name: 'count-automation-runs', event: AUTOMATION_EXECUTED_V1, deliverPolicy: 'all' },
     ]);
+  });
+
+  it('leaves no start when the durable registration fails', async () => {
+    const { handler, start } = harness(
+      { apiUsage: true, automationRuns: true },
+      { refuse: 'count-api-usage' },
+    );
+
+    await expect(handler.onApplicationBootstrap()).rejects.toThrow();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('records no start when the broker cannot confirm the registered durable', async () => {
+    const { handler, start } = harness(
+      { apiUsage: false, automationRuns: true },
+      { unconfirmed: true },
+    );
+
+    await expect(handler.onApplicationBootstrap()).rejects.toThrow();
+    expect(start).not.toHaveBeenCalled();
   });
 
   it('keeps the monthly durables outside the rebuild advisory set', () => {
