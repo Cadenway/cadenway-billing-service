@@ -45,7 +45,12 @@ describe('RecordMonthlyUsage', () => {
     });
 
     expect(run).toHaveBeenCalledWith(atelierNordId, expect.any(Function));
-    expect(add).toHaveBeenCalledWith('api-calls', new Date('2026-12-01T00:00:00Z'), 7);
+    expect(add).toHaveBeenCalledWith(
+      'api-calls',
+      new Date('2026-12-01T00:00:00Z'),
+      new Date('2026-12-01T00:00:00Z'),
+      7,
+    );
   });
 
   it('acknowledges an event before the start of the measurement without counting it', async () => {
@@ -69,7 +74,7 @@ describe('RecordMonthlyUsage', () => {
       units: 1,
     });
 
-    expect(add).toHaveBeenCalledWith('automation-runs', new Date('2026-12-01T00:00:00Z'), 1);
+    expect(add).toHaveBeenCalledWith('automation-runs', new Date('2026-12-01T00:00:00Z'), start, 1);
   });
 
   it('refuses an event while no start is recorded, so the kit redelivers it', async () => {

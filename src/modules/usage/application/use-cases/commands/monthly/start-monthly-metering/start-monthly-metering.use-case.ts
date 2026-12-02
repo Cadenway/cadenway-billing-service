@@ -2,11 +2,10 @@ import type { MeteringStartRegistry } from '../../../../ports/outbound/persisten
 import type { StartMonthlyMeteringInput } from './start-monthly-metering.input.js';
 
 /**
- * Brings a metric's measurement in step with its durable after the durable was registered, so a
- * failed registration leaves no start. The same durable keeps the stored start, since its
- * undelivered messages stay on the stream. A durable created again restarts the measurement at its
- * creation time and drops the metric's counters of that month and later. The start is
- * `measuredSince` of `getBillingUsageInternal`.
+ * Records the metric's metering generation after its durable was registered, so a failed
+ * registration leaves no start. The same durable keeps the current generation, since its
+ * undelivered messages stay on the stream; a later durable starts a new generation at its creation
+ * time. The generation start is `measuredSince` of `getBillingUsageInternal`.
  */
 export class StartMonthlyMetering {
   // #region Constructor

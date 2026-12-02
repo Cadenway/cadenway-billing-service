@@ -145,7 +145,7 @@ const paymentsTables = [
 const salesTables = ['sales_request_keys', 'sales_requests'] as const;
 
 /** Migrations applied on a clean or upgraded database. */
-const migrationCount = 21;
+const migrationCount = 22;
 const stripeFixtureKey = 'whsec_fixture';
 const stripeTeamPrice = 'price_team_fixture';
 
@@ -982,8 +982,9 @@ describe('billing-service wiring', () => {
           [atelierNordId, generationId],
         );
         await tx.client.query(
-          `insert into usage_period_counters (organization_id, metric, period_start, used)
-           values ($1, 'api-calls', '2026-12-01T00:00:00Z', 42)`,
+          `insert into usage_period_counters
+             (organization_id, metric, period_start, generation_start, used)
+           values ($1, 'api-calls', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', 42)`,
           [atelierNordId],
         );
       }),

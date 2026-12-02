@@ -27,7 +27,7 @@ export class DrizzleMonthlyUsageUnitOfWork implements MonthlyUsageUnitOfWork {
       }
       return work({
         lockStart: async (metric) => {
-          // A shared lock: increments run concurrently, a coverage restart's update waits.
+          // A shared lock: increments run concurrently, a new generation's update waits.
           const [row] = await scope.db
             .select({ startedAt: usageMeteringStarts.startedAt })
             .from(usageMeteringStarts)
@@ -35,15 +35,16 @@ export class DrizzleMonthlyUsageUnitOfWork implements MonthlyUsageUnitOfWork {
             .for('share');
           return row?.startedAt ?? null;
         },
-        add: async (metric, periodStart, units) => {
+        add: async (metric, periodStart, generationStart, units) => {
           await scope.db
             .insert(usagePeriodCounters)
-            .values({ organizationId, metric, periodStart, used: units })
+            .values({ organizationId, metric, periodStart, generationStart, used: units })
             .onConflictDoUpdate({
               target: [
                 usagePeriodCounters.organizationId,
                 usagePeriodCounters.periodStart,
                 usagePeriodCounters.metric,
+                usagePeriodCounters.generationStart,
               ],
               set: {
                 used: sql`${usagePeriodCounters.used} + excluded.used`,

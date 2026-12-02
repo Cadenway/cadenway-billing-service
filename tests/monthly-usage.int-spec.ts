@@ -38,6 +38,7 @@ const apiTokenId = '019a7005-6f7a-7b8c-9d0e-1f2a3b4c5d71';
 interface CounterRow {
   readonly metric: string;
   readonly period_start: Date;
+  readonly generation_start: Date;
   readonly used: number;
   readonly version: number;
 }
@@ -225,10 +226,10 @@ describe('monthly API call and automation run counters', () => {
       await client.query('begin');
       await client.query("set local app.system_access = 'on'");
       const result = await client.query<CounterRow>(
-        `select metric, period_start, used::int as used, version::int as version
+        `select metric, period_start, generation_start, used::int as used, version::int as version
            from usage_period_counters
           where organization_id = $1 and ($2::text is null or metric = $2)
-          order by metric, period_start`,
+          order by metric, period_start, generation_start`,
         [organizationId, metric ?? null],
       );
       await client.query('commit');
@@ -273,10 +274,8 @@ describe('monthly API call and automation run counters', () => {
     expect(starts.map(({ metric }) => metric)).toEqual(['api-calls', 'automation-runs']);
     for (const start of starts) {
       if (start.consumer_created_at === null) throw new Error('No durable identity.');
-      // The start is the broker's creation time of the durable, at millisecond resolution here.
-      expect(start.started_at.getTime()).toBe(
-        Math.floor(new Date(start.consumer_created_at).getTime()),
-      );
+      // The generation is the broker's creation time of the durable, to the millisecond.
+      expect(start.started_at.getTime()).toBe(new Date(start.consumer_created_at).getTime());
       expect(start.started_at.getTime()).toBeGreaterThan(earlier.getTime());
     }
     expect(await counterRows(atelierNordId)).toEqual([]);
@@ -290,6 +289,7 @@ describe('monthly API call and automation run counters', () => {
   });
 
   it('counts each API usage record once, in the UTC month of its window start', async () => {
+    const generation = (await startOf('api-calls')).started_at;
     const duplicate = apiUsage(atelierNordId, new Date(), 42);
     publish('evt.api-usage.recorded.v1', duplicate);
     publish('evt.api-usage.recorded.v1', duplicate);
@@ -303,18 +303,30 @@ describe('monthly API call and automation run counters', () => {
     await expect
       .poll(() => counterRows(atelierNordId, 'api-calls'), { timeout: 15_000, interval: 250 })
       .toEqual([
-        { metric: 'api-calls', period_start: monthStart(0), used: 49, version: 2 },
-        { metric: 'api-calls', period_start: monthStart(1), used: 3, version: 1 },
+        {
+          metric: 'api-calls',
+          period_start: monthStart(0),
+          generation_start: generation,
+          used: 49,
+          version: 2,
+        },
+        {
+          metric: 'api-calls',
+          period_start: monthStart(1),
+          generation_start: generation,
+          used: 3,
+          version: 1,
+        },
       ]);
   });
 
-  it('counts each automation execution once, from the start of the measurement', async () => {
+  it('counts each automation execution once, from the start of its generation', async () => {
+    const generation = (await startOf('automation-runs')).started_at;
     const duplicate = automationRun(atelierNordId, new Date());
     publish('evt.automation.executed.v1', duplicate);
     publish('evt.automation.executed.v1', duplicate);
     publish('evt.automation.executed.v1', automationRun(atelierNordId, new Date()));
-    const start = await startOf('automation-runs');
-    const beforeStart = automationRun(atelierNordId, new Date(start.started_at.getTime() - 1));
+    const beforeStart = automationRun(atelierNordId, new Date(generation.getTime() - 1));
     publish('evt.automation.executed.v1', beforeStart);
 
     await expect.poll(() => processed(beforeStart.id), { timeout: 15_000 }).toBe(1);
@@ -323,7 +335,15 @@ describe('monthly API call and automation run counters', () => {
         timeout: 15_000,
         interval: 250,
       })
-      .toEqual([{ metric: 'automation-runs', period_start: monthStart(0), used: 2, version: 2 }]);
+      .toEqual([
+        {
+          metric: 'automation-runs',
+          period_start: monthStart(0),
+          generation_start: generation,
+          used: 2,
+          version: 2,
+        },
+      ]);
   });
 
   it('serves the Free counters of the current month with the Free allowances', async () => {
@@ -346,6 +366,32 @@ describe('monthly API call and automation run counters', () => {
         allowance: { kind: 'unlimited' },
         measuredSince: runStart.started_at.toISOString(),
       },
+    });
+  });
+
+  it('reads measuredSince and the counter of the same generation together', async () => {
+    if (migrator === undefined) throw new Error('PostgreSQL did not start.');
+    const runStart = await startOf('automation-runs');
+    const client = await migrator.connect();
+    try {
+      await client.query('begin');
+      await client.query("set local app.system_access = 'on'");
+      await client.query(
+        `insert into usage_period_counters
+           (organization_id, metric, period_start, generation_start, used)
+         values ($1, 'automation-runs', $2, $3, 999)`,
+        [atelierNordId, monthStart(0), new Date(runStart.started_at.getTime() - 1_000)],
+      );
+      await client.query('commit');
+    } finally {
+      client.release();
+    }
+
+    const response = await usageOf(atelierNordId);
+
+    expect(GetBillingUsageInternalResponse.parse(response.body).automationRuns).toMatchObject({
+      used: 2,
+      measuredSince: runStart.started_at.toISOString(),
     });
   });
 
@@ -392,8 +438,9 @@ describe('monthly API call and automation run counters', () => {
       runWithOrganizationContext(context, () =>
         tenant.run((scope) =>
           scope.client.query(
-            `insert into usage_period_counters (organization_id, metric, period_start, used)
-             values ($1, 'api-calls', $2, 1)`,
+            `insert into usage_period_counters
+               (organization_id, metric, period_start, generation_start, used)
+             values ($1, 'api-calls', $2, $2, 1)`,
             [atelierNordId, monthStart(0)],
           ),
         ),
@@ -433,7 +480,7 @@ describe('monthly API call and automation run counters', () => {
     });
   });
 
-  it('answers 503 while a metric is not metered, and resets nothing when the same durable resumes', async () => {
+  it('answers 503 while a metric is not metered, and changes nothing when the same durable resumes', async () => {
     const startsBefore = await meteringStarts();
     const apiBefore = await counterRows(atelierNordId, 'api-calls');
     await startBilling({ apiCalls: true, automationRuns: false });
@@ -459,12 +506,24 @@ describe('monthly API call and automation run counters', () => {
     });
   });
 
-  it('restarts the measurement when a durable is created again while Billing runs', async () => {
+  it('starts a new generation for a durable created again while Billing runs, erasing nothing', async () => {
     const before = await startOf('api-calls');
+    const apiBefore = await counterRows(atelierNordId, 'api-calls');
     const runsBefore = await counterRows(atelierNordId, 'automation-runs');
     deleteDurable('billing-service__count-api-usage');
 
-    // The kit recreates the durable; the next read past the identity cache restarts coverage.
+    // Delivered by the recreated durable before any read records its generation: it lands in
+    // the previous generation and stays there.
+    const inTransition = apiUsage(atelierNordId, new Date(), 13);
+    publish('evt.api-usage.recorded.v1', inTransition);
+    await expect.poll(() => processed(inTransition.id), { timeout: 60_000 }).toBe(1);
+    expect(await startOf('api-calls')).toEqual(before);
+    expect(await counterRows(atelierNordId, 'api-calls')).toEqual([
+      { ...apiBefore[0], used: 62, version: 3 },
+      apiBefore[1],
+    ]);
+
+    // The next read past the identity cache records the new generation.
     await expect
       .poll(
         async () => {
@@ -472,15 +531,32 @@ describe('monthly API call and automation run counters', () => {
           if (response.status !== 200) return null;
           return GetBillingUsageInternalResponse.parse(response.body).apiCalls.measuredSince;
         },
-        { timeout: 90_000, interval: 1_000 },
+        { timeout: 60_000, interval: 1_000 },
       )
       .not.toBe(before.started_at.toISOString());
-
     const after = await startOf('api-calls');
     expect(after.consumer_created_at).not.toBe(before.consumer_created_at);
     expect(after.started_at.getTime()).toBeGreaterThan(before.started_at.getTime());
-    // The current and later months restart empty; the replayed stream adds nothing before the start.
-    expect(await counterRows(atelierNordId, 'api-calls')).toEqual([]);
+    expect(
+      GetBillingUsageInternalResponse.parse((await usageOf(atelierNordId)).body).apiCalls,
+    ).toEqual({
+      used: 0,
+      allowance: { kind: 'limited', limit: 10_000 },
+      measuredSince: after.started_at.toISOString(),
+    });
+
+    // A replica still caching the previous identity changes nothing.
+    const system = service().get<SystemTransactionRunner<DatabaseSchema>>(SystemTransactionRunner);
+    const stale = before.consumer_created_at;
+    if (stale === null) throw new Error('No previous identity.');
+    await expect(
+      new DrizzleMeteringStartRepository(system).syncStart('api-calls', stale),
+    ).resolves.toEqual(after.started_at);
+    expect(await startOf('api-calls')).toEqual(after);
+    expect(await counterRows(atelierNordId, 'api-calls')).toEqual([
+      { ...apiBefore[0], used: 62, version: 3 },
+      apiBefore[1],
+    ]);
     expect(await counterRows(atelierNordId, 'automation-runs')).toEqual(runsBefore);
 
     const counted = apiUsage(atelierNordId, new Date(), 11);
@@ -488,19 +564,29 @@ describe('monthly API call and automation run counters', () => {
     await expect
       .poll(
         async () =>
-          GetBillingUsageInternalResponse.parse((await usageOf(atelierNordId)).body).apiCalls,
+          GetBillingUsageInternalResponse.parse((await usageOf(atelierNordId)).body).apiCalls.used,
         { timeout: 15_000, interval: 250 },
       )
-      .toEqual({
+      .toBe(11);
+    expect(
+      (await counterRows(atelierNordId, 'api-calls')).filter(
+        ({ generation_start }) => generation_start.getTime() === after.started_at.getTime(),
+      ),
+    ).toEqual([
+      {
+        metric: 'api-calls',
+        period_start: monthStart(0),
+        generation_start: after.started_at,
         used: 11,
-        allowance: { kind: 'limited', limit: 10_000 },
-        measuredSince: after.started_at.toISOString(),
-      });
+        version: 1,
+      },
+    ]);
   }, 150_000);
 
-  it('restarts the measurement at start-up when a durable was deleted while Billing stopped', async () => {
+  it('starts a new generation at start-up when a durable was deleted while Billing stopped', async () => {
     const before = await startOf('automation-runs');
     const apiBefore = await startOf('api-calls');
+    const runsBefore = await counterRows(atelierNordId, 'automation-runs');
     await app?.close();
     app = undefined;
     deleteDurable('billing-service__count-automation-runs');
@@ -510,7 +596,11 @@ describe('monthly API call and automation run counters', () => {
     expect(after.consumer_created_at).not.toBe(before.consumer_created_at);
     expect(after.started_at.getTime()).toBeGreaterThan(before.started_at.getTime());
     expect(await startOf('api-calls')).toEqual(apiBefore);
-    expect(await counterRows(atelierNordId, 'automation-runs')).toEqual([]);
-    expect(await counterRows(atelierNordId, 'api-calls')).not.toEqual([]);
+    expect(await counterRows(atelierNordId, 'automation-runs')).toEqual(runsBefore);
+    const response = await usageOf(atelierNordId);
+    expect(GetBillingUsageInternalResponse.parse(response.body).automationRuns).toMatchObject({
+      used: 0,
+      measuredSince: after.started_at.toISOString(),
+    });
   });
 });

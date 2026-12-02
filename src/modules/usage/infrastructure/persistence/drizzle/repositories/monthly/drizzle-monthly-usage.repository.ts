@@ -15,7 +15,7 @@ function isMonthlyMetric(value: string): value is MonthlyMetric {
   return (metrics as readonly string[]).includes(value);
 }
 
-/** Reads the monthly counters and the metering starts in the signed organization's tenant transaction. */
+/** Reads each metric's current generation with its counter in the signed organization's scope. */
 export class DrizzleMonthlyUsageRepository implements MonthlyUsageReader {
   // #region Constructor
   /** Receives the tenant runner of the request context. */
@@ -23,7 +23,11 @@ export class DrizzleMonthlyUsageRepository implements MonthlyUsageReader {
   // #endregion
 
   // #region Methods
-  /** Reads the month's counters and the deployment's metering starts; a missing row counts zero. */
+  /**
+   * Reads, in one statement and so one snapshot, each metric's current generation start and the
+   * organization's counter of that generation for the month at `periodStart`. Counters of earlier
+   * generations are left out; a missing counter counts zero and a missing generation is null.
+   */
   public read(
     organizationId: string,
     periodStart: Date,
@@ -33,33 +37,33 @@ export class DrizzleMonthlyUsageRepository implements MonthlyUsageReader {
         if (scope.kind !== 'tenant' || scope.organizationId !== organizationId) {
           throw new Error('Monthly usage organization does not match its tenant scope.');
         }
-        const counters = await scope.db
-          .select({ metric: usagePeriodCounters.metric, used: usagePeriodCounters.used })
-          .from(usagePeriodCounters)
-          .where(
+        const rows = await scope.db
+          .select({
+            metric: usageMeteringStarts.metric,
+            startedAt: usageMeteringStarts.startedAt,
+            used: usagePeriodCounters.used,
+          })
+          .from(usageMeteringStarts)
+          .leftJoin(
+            usagePeriodCounters,
             and(
               eq(usagePeriodCounters.organizationId, organizationId),
               eq(usagePeriodCounters.periodStart, periodStart),
+              eq(usagePeriodCounters.metric, usageMeteringStarts.metric),
+              eq(usagePeriodCounters.generationStart, usageMeteringStarts.startedAt),
             ),
           );
-        const starts = await scope.db.select().from(usageMeteringStarts);
 
-        const used = new Map<MonthlyMetric, number>();
-        for (const row of counters) {
-          if (!isMonthlyMetric(row.metric) || !Number.isSafeInteger(row.used) || row.used < 0) {
+        const counters = new Map<MonthlyMetric, MonthlyCounter>();
+        for (const row of rows) {
+          const used = row.used ?? 0;
+          if (!isMonthlyMetric(row.metric) || !Number.isSafeInteger(used) || used < 0) {
             throw new Error('A monthly usage counter is invalid.');
           }
-          used.set(row.metric, row.used);
+          counters.set(row.metric, { used, measuredSince: row.startedAt });
         }
-        const since = new Map<MonthlyMetric, Date>();
-        for (const row of starts) {
-          if (!isMonthlyMetric(row.metric)) throw new Error('A metering start is invalid.');
-          since.set(row.metric, row.startedAt);
-        }
-        const counter = (metric: MonthlyMetric): MonthlyCounter => ({
-          used: used.get(metric) ?? 0,
-          measuredSince: since.get(metric) ?? null,
-        });
+        const counter = (metric: MonthlyMetric): MonthlyCounter =>
+          counters.get(metric) ?? { used: 0, measuredSince: null };
         return { 'api-calls': counter('api-calls'), 'automation-runs': counter('automation-runs') };
       },
       { readOnly: true },

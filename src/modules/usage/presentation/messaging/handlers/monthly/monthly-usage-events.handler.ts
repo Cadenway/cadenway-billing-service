@@ -41,7 +41,7 @@ export interface MonthlyMeteringFlags {
  * lowers the counter, which the contract defines as a lower bound.
  *
  * A metric's start is recorded only once its durable is registered, with the durable's broker
- * creation time: a failed registration leaves no start, and a durable created again restarts it.
+ * creation time: a failed registration leaves no start, and a later durable starts a new generation.
  */
 export class MonthlyUsageEventsHandler implements OnApplicationBootstrap {
   // #region Constructor

@@ -19,8 +19,8 @@ import {
 /**
  * Binds the monthly counters to the current plan of the committed Payments entitlement and the
  * allowances of the plan catalog. Each read checks the identity of the registered durables, reused
- * for 30 seconds per metric, and restarts a metric's measurement when its durable was created
- * again. A disabled metering flag makes the read unavailable.
+ * for 30 seconds per metric, and starts a new generation when a metric's durable was created
+ * later; a stale cached identity is ignored. A disabled metering flag makes the read unavailable.
  */
 export const getMonthlyUsageProvider: FactoryProvider<GetMonthlyUsage> = {
   provide: GetMonthlyUsage,

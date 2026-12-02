@@ -8,8 +8,8 @@ import type { MonthlyUsageUnitOfWork } from '../../../../ports/outbound/transact
 import type { RecordMonthlyUsageInput } from './record-monthly-usage.input.js';
 
 /**
- * Adds a source event's units to the counter of its UTC month when the event falls inside the
- * metric's current measurement. An earlier event, such as one a new durable replays from the
+ * Adds a source event's units to the counter of its UTC month in the metric's current generation
+ * when the event is at or after that generation's start. An earlier event, such as one a new durable replays from the
  * retained stream, is acknowledged without being counted. It is not idempotent by itself: the kit
  * consumer deduplicates on the event `id` and the unit of work joins that receipt transaction.
  *
@@ -31,7 +31,7 @@ export class RecordMonthlyUsage {
       const start = await transaction.lockStart(input.metric);
       if (start === null) throw new MonthlyUsageError('coverage-unknown');
       if (!isMeasured(input.countedAt, start)) return;
-      await transaction.add(input.metric, period.start, units);
+      await transaction.add(input.metric, period.start, start, units);
     });
   }
   // #endregion

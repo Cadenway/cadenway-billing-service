@@ -14,9 +14,9 @@ const metrics: readonly MonthlyMetric[] = ['api-calls', 'automation-runs'];
  * Reads the counters of the current UTC month and the allowances of the current plan
  * (`getBillingUsageInternal`). It serves only what is being measured now: while a metric's
  * metering is disabled, or while the broker cannot confirm the metric's durable, the counters are
- * unavailable and the query returns null. Before reading, it brings each metric's start in step
- * with the durable's identity, so a durable created again while the application runs restarts the
- * measurement before its counters are served.
+ * unavailable and the query returns null. Before reading, it records each metric's durable identity, so a
+ * durable created later, even while the application runs, starts a new generation whose counters
+ * are served; an older cached identity changes nothing.
  */
 export class GetMonthlyUsage {
   // #region Constructor
