@@ -8,11 +8,12 @@ measurement of quota consumption; Payments owns the subscriptions.
 
 ## Public entry points
 
-| Entry point                         | Consumers           |
-| ----------------------------------- | ------------------- |
-| `plans.module`                      | `payments`, `usage` |
-| `public/limits/get-free-plan`       | `payments`, `usage` |
-| `public/catalog/resolve-team-price` | `payments`          |
+| Entry point                             | Consumers           |
+| --------------------------------------- | ------------------- |
+| `plans.module`                          | `payments`, `usage` |
+| `public/limits/get-free-plan`           | `payments`, `usage` |
+| `public/catalog/resolve-team-price`     | `payments`          |
+| `public/catalog/get-monthly-allowances` | `usage`             |
 
 ## Owned tables
 
@@ -45,6 +46,10 @@ None.
 - A Stripe Price is offered only when it is active, recurring, licensed, billed per unit every
   single month or year and in the configured Stripe mode. Its identifier is never returned.
 - Where two offered prices share an interval, the Checkout price wins, then the first configured.
+- The monthly allowance of a metered metric is the catalog number (`limited`); a catalog `null`
+  is `unlimited` (Free automation runs), and every Enterprise allowance is `contract`, which the
+  Enterprise contract sets (`BillingAllowance`, contracts 0.53.0). `GetMonthlyAllowances` returns
+  them for API calls and automation runs.
 - The monthly display amount of a yearly price is the yearly amount divided by twelve, rounded
   half up to a whole minor unit.
 

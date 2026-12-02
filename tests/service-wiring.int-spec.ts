@@ -119,11 +119,13 @@ const platformTables = [
   'processed_events',
 ] as const;
 
-/** Tenant-scoped tables of the usage module. */
+/** Tables of the usage module; all but the deployment-wide metering starts are tenant-scoped. */
 const usageTables = [
   'usage_generations',
+  'usage_metering_starts',
   'usage_observations',
   'usage_organizations',
+  'usage_period_counters',
   'usage_threshold_intents',
 ] as const;
 
@@ -143,7 +145,7 @@ const paymentsTables = [
 const salesTables = ['sales_request_keys', 'sales_requests'] as const;
 
 /** Migrations applied on a clean or upgraded database. */
-const migrationCount = 19;
+const migrationCount = 20;
 const stripeFixtureKey = 'whsec_fixture';
 const stripeTeamPrice = 'price_team_fixture';
 
@@ -901,8 +903,10 @@ describe('billing-service wiring', () => {
         relforcerowsecurity: true,
       })),
       { relname: 'usage_generations', relrowsecurity: true, relforcerowsecurity: true },
+      { relname: 'usage_metering_starts', relrowsecurity: false, relforcerowsecurity: false },
       { relname: 'usage_observations', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'usage_organizations', relrowsecurity: true, relforcerowsecurity: true },
+      { relname: 'usage_period_counters', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'usage_threshold_intents', relrowsecurity: true, relforcerowsecurity: true },
     ]);
     const expectedPolicies = [
@@ -933,6 +937,10 @@ describe('billing-service wiring', () => {
       { tablename: 'usage_observations', policyname: 'usage_observations_tenant_isolation' },
       { tablename: 'usage_organizations', policyname: 'usage_organizations_tenant_isolation' },
       {
+        tablename: 'usage_period_counters',
+        policyname: 'usage_period_counters_tenant_isolation',
+      },
+      {
         tablename: 'usage_threshold_intents',
         policyname: 'usage_threshold_intents_tenant_isolation',
       },
@@ -941,7 +949,7 @@ describe('billing-service wiring', () => {
     expect(policies.rows).toEqual(expect.arrayContaining(expectedPolicies));
   });
 
-  it('isolates usage generations and observations between organizations', async () => {
+  it('isolates usage generations, observations and monthly counters between organizations', async () => {
     const tenant = service().get(TenantTransactionRunner);
     const system = service().get(SystemTransactionRunner);
     const generationId = '01938f6e-0000-7000-8000-000000000031';
@@ -973,6 +981,11 @@ describe('billing-service wiring', () => {
            values ($1, $2, 'seats', 1, 5)`,
           [atelierNordId, generationId],
         );
+        await tx.client.query(
+          `insert into usage_period_counters (organization_id, metric, period_start, used)
+           values ($1, 'api-calls', '2026-12-01T00:00:00Z', 42)`,
+          [atelierNordId],
+        );
       }),
     );
 
@@ -980,15 +993,15 @@ describe('billing-service wiring', () => {
       runWithOrganizationContext(memberOf(organizationId), () =>
         tenant.run(async (tx) => {
           const result: number[] = [];
-          for (const table of usageTables) {
+          for (const table of usageTables.filter((name) => name !== 'usage_metering_starts')) {
             const count = await tx.client.query(`select count(*)::int as count from ${table}`);
             result.push((count.rows as { count: number }[])[0]?.count ?? -1);
           }
           return result;
         }),
       );
-    expect(await counts(atelierNordId)).toEqual([1, 2, 1, 1]);
-    expect(await counts(otherOrganizationId)).toEqual([0, 0, 0, 0]);
+    expect(await counts(atelierNordId)).toEqual([1, 2, 1, 1, 1]);
+    expect(await counts(otherOrganizationId)).toEqual([0, 0, 0, 0, 0]);
     expect(
       (await system.run((tx) => tx.client.query('select organization_id from usage_organizations')))
         .rows,
@@ -1010,6 +1023,7 @@ describe('billing-service wiring', () => {
     await runWithOrganizationContext(memberOf(atelierNordId), () =>
       tenant.run(async (tx) => {
         await tx.client.query('delete from usage_threshold_intents');
+        await tx.client.query('delete from usage_period_counters');
         await tx.client.query('delete from usage_observations');
         await tx.client.query('delete from usage_generations');
         await tx.client.query('delete from usage_organizations');

@@ -134,6 +134,13 @@
       "when": 1796163089862,
       "tag": "0018_free_snapshot_without_binding",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796173458533,
+      "tag": "0019_monthly_usage_counters",
+      "breakpoints": true
     }
   ]
 }

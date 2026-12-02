@@ -35,6 +35,9 @@ import { z } from 'zod';
  * - `INTERNAL_TOKEN_AUDIENCE` and `INTERNAL_TOKEN_TRUSTED_ISSUERS`: the `aud` this service accepts
  *   and the public keys of the backends allowed to call it.
  * - `BILLING_USAGE_ENABLED` enables the projection worker and retained event consumers.
+ * - `BILLING_API_USAGE_METERING_ENABLED` and `BILLING_AUTOMATION_RUN_METERING_ENABLED` start the
+ *   durables that count monthly API calls and automation runs; a disabled metric's consumer never
+ *   starts, and the counters it recorded stay readable.
  * - `BILLING_STRIPE_WEBHOOK_MODE` and `BILLING_STRIPE_WEBHOOK_SECRETS` select the verified
  *   delivery mode and active endpoint keys.
  * - `BILLING_STRIPE_SETTLEMENT_ENABLED`, `BILLING_STRIPE_API_KEY` and
@@ -66,6 +69,8 @@ export type AppConfig = BaseConfig &
   MessagingConfig &
   InternalTokenVerifierConfig & {
     readonly BILLING_USAGE_ENABLED: boolean;
+    readonly BILLING_API_USAGE_METERING_ENABLED: boolean;
+    readonly BILLING_AUTOMATION_RUN_METERING_ENABLED: boolean;
     readonly BILLING_STRIPE_WEBHOOK_MODE: 'test' | 'live';
     readonly BILLING_STRIPE_WEBHOOK_SECRETS?: readonly string[] | undefined;
     readonly BILLING_STRIPE_SETTLEMENT_ENABLED: boolean;
@@ -269,6 +274,14 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
       })
       .optional(),
     BILLING_USAGE_ENABLED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
+    BILLING_API_USAGE_METERING_ENABLED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
+    BILLING_AUTOMATION_RUN_METERING_ENABLED: z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),

@@ -31,6 +31,8 @@ describe('appConfigSchema', () => {
       NATS_USER: 'billing',
       NATS_PASSWORD: 'billing',
       BILLING_USAGE_ENABLED: false,
+      BILLING_API_USAGE_METERING_ENABLED: false,
+      BILLING_AUTOMATION_RUN_METERING_ENABLED: false,
       BILLING_STRIPE_WEBHOOK_MODE: 'test',
       BILLING_STRIPE_SETTLEMENT_ENABLED: false,
       BILLING_STRIPE_FREE_RETURN_ENABLED: false,
