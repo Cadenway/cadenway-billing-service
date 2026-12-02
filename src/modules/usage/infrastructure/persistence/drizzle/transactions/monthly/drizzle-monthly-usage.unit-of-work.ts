@@ -5,6 +5,7 @@ import type { MonthlyUsageTransaction } from '../../../../../application/ports/o
 import type { MonthlyUsageUnitOfWork } from '../../../../../application/ports/outbound/transactions/monthly/monthly-usage-unit-of-work.port.js';
 import {
   usageMeteringStarts,
+  usageMonthlyThresholds,
   usagePeriodCounters,
 } from '../../schemas/monthly/monthly-usage.schema.js';
 
@@ -36,7 +37,7 @@ export class DrizzleMonthlyUsageUnitOfWork implements MonthlyUsageUnitOfWork {
           return row?.startedAt ?? null;
         },
         add: async (metric, periodStart, generationStart, units) => {
-          await scope.db
+          const [row] = await scope.db
             .insert(usagePeriodCounters)
             .values({ organizationId, metric, periodStart, generationStart, used: units })
             .onConflictDoUpdate({
@@ -51,6 +52,48 @@ export class DrizzleMonthlyUsageUnitOfWork implements MonthlyUsageUnitOfWork {
                 version: sql`${usagePeriodCounters.version} + 1`,
                 updatedAt: sql`now()`,
               },
+            })
+            .returning({ used: usagePeriodCounters.used });
+          if (row === undefined || !Number.isSafeInteger(row.used)) {
+            throw new Error('The monthly usage counter could not be incremented.');
+          }
+          return row.used;
+        },
+        recordThreshold: async (fact, generationStart) => {
+          // The next quota version of the metric. Two crossings of different months committing
+          // at once would take the same version: the unique index refuses the later one and the
+          // kit redelivers its event, which then takes the following version.
+          const nextVersion = sql`(
+            select coalesce(max(previous.event_version), 0) + 1
+              from usage_monthly_thresholds as previous
+             where previous.organization_id = ${organizationId}
+               and previous.metric = ${fact.metric}
+          )`;
+          await scope.db
+            .insert(usageMonthlyThresholds)
+            .values({
+              organizationId,
+              metric: fact.metric,
+              periodStart: fact.periodStart,
+              generationStart,
+              quotaLimit: fact.limit,
+              eventVersion: nextVersion,
+            })
+            .onConflictDoUpdate({
+              target: [
+                usageMonthlyThresholds.organizationId,
+                usageMonthlyThresholds.metric,
+                usageMonthlyThresholds.periodStart,
+              ],
+              set: {
+                generationStart: sql`excluded.generation_start`,
+                quotaLimit: sql`excluded.quota_limit`,
+                eventVersion: sql`excluded.event_version`,
+                confirmedAt: null,
+                updatedAt: sql`now()`,
+              },
+              // The month keeps its crossing unless a raised allowance was crossed.
+              setWhere: sql`usage_monthly_thresholds.quota_limit < excluded.quota_limit`,
             });
         },
       });

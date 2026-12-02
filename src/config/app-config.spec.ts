@@ -33,6 +33,7 @@ describe('appConfigSchema', () => {
       BILLING_USAGE_ENABLED: false,
       BILLING_API_USAGE_METERING_ENABLED: false,
       BILLING_AUTOMATION_RUN_METERING_ENABLED: false,
+      BILLING_QUOTA_THRESHOLD_V2_ENABLED: false,
       BILLING_STRIPE_WEBHOOK_MODE: 'test',
       BILLING_STRIPE_SETTLEMENT_ENABLED: false,
       BILLING_STRIPE_FREE_RETURN_ENABLED: false,
@@ -89,6 +90,31 @@ describe('appConfigSchema', () => {
         BILLING_WEB_ORIGIN: 'https://app.cadenway.example',
       }),
     ).not.toThrow();
+  });
+
+  it('trusts automation-service keys alongside the gateway and none when the list is empty', () => {
+    const automationKey = {
+      kty: 'OKP',
+      crv: 'Ed25519',
+      x: 'MVZQc5h6AXxnMpaBTaYw5kI-yWWawl6zp8Srhuf5NK0',
+      kid: 'automation-fixture',
+    };
+    const trusted = loadConfig(appConfigSchema, {
+      ...complete,
+      AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: JSON.stringify(automationKey),
+      BILLING_QUOTA_THRESHOLD_V2_ENABLED: 'true',
+    });
+    expect(trusted.BILLING_QUOTA_THRESHOLD_V2_ENABLED).toBe(true);
+    expect(trusted.INTERNAL_TOKEN_TRUSTED_ISSUERS).toEqual({
+      'api-gateway': [expect.objectContaining({ kid: 'local-placeholder' })],
+      'automation-service': [automationKey],
+    });
+
+    const untrusted = loadConfig(appConfigSchema, {
+      ...complete,
+      AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: '',
+    });
+    expect(Object.keys(untrusted.INTERNAL_TOKEN_TRUSTED_ISSUERS)).toEqual(['api-gateway']);
   });
 
   it('accepts the committed .env.example as it is', () => {

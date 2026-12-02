@@ -2,11 +2,13 @@ import { sql } from 'drizzle-orm';
 import {
   bigint,
   check,
+  index,
   pgPolicy,
   pgTable,
   primaryKey,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
 
@@ -52,6 +54,64 @@ export const usagePeriodCounters = pgTable(
       sql`${table.version} between 1 and ${maxSafeInteger}`,
     ),
     pgPolicy('usage_period_counters_tenant_isolation', {
+      using: sql`organization_id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on'`,
+      withCheck: sql`organization_id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on'`,
+    }),
+  ],
+).enableRLS();
+
+/**
+ * The threshold crossing of each organization, monthly metric and UTC month
+ * (`quota.threshold-reached.v2`). A row is pending until the confirmation worker publishes it
+ * (`confirmed_at` set) and then stays as the month's crossing, so a counter restarting in a new
+ * generation does not cross the same month again at the same allowance. It records the generation
+ * of the counter that crossed and the `limited` allowance it was measured against, and a quota
+ * version unique per organization and metric.
+ */
+export const usageMonthlyThresholds = pgTable(
+  'usage_monthly_thresholds',
+  {
+    organizationId: uuid('organization_id').notNull(),
+    metric: text('metric').notNull(),
+    periodStart: timestamp('period_start', { withTimezone: true }).notNull(),
+    generationStart: timestamp('generation_start', { withTimezone: true }).notNull(),
+    quotaLimit: bigint('quota_limit', { mode: 'number' }).notNull(),
+    eventVersion: bigint('event_version', { mode: 'number' }).notNull(),
+    confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.organizationId, table.metric, table.periodStart] }),
+    uniqueIndex('usage_monthly_thresholds_event_version_unique').on(
+      table.organizationId,
+      table.metric,
+      table.eventVersion,
+    ),
+    index('usage_monthly_thresholds_pending')
+      .on(table.createdAt)
+      .where(sql`${table.confirmedAt} is null`),
+    check(
+      'usage_monthly_thresholds_metric_check',
+      sql`${table.metric} in ('api-calls', 'automation-runs')`,
+    ),
+    check(
+      'usage_monthly_thresholds_period_start_check',
+      sql`${table.periodStart} = date_trunc('month', ${table.periodStart}, 'UTC')`,
+    ),
+    check(
+      'usage_monthly_thresholds_generation_check',
+      sql`${table.generationStart} < ${table.periodStart} + interval '1 month'`,
+    ),
+    check(
+      'usage_monthly_thresholds_quota_limit_check',
+      sql`${table.quotaLimit} between 1 and ${maxSafeInteger}`,
+    ),
+    check(
+      'usage_monthly_thresholds_event_version_check',
+      sql`${table.eventVersion} between 1 and ${maxSafeInteger}`,
+    ),
+    pgPolicy('usage_monthly_thresholds_tenant_isolation', {
       using: sql`organization_id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on'`,
       withCheck: sql`organization_id = nullif(current_setting('app.organization_id', true), '')::uuid or current_setting('app.system_access', true) = 'on'`,
     }),

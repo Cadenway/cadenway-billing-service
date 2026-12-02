@@ -29,6 +29,10 @@ executions.
   UTC month (`period_start`, midnight UTC on the first day) and metering generation
   (`generation_start`), with a version bumped by each increment. No row is deleted when a new
   generation starts.
+- `usage_monthly_thresholds` holds the 80% crossing of each organization, monthly metric and UTC
+  month: the generation of the counter that crossed, the `limited` allowance it was measured
+  against and a quota version unique per organization and metric. A row stays pending until it is
+  confirmed (`confirmed_at`) and is then kept as the month's crossing.
 - `usage_metering_starts` holds, per metric, the current metering generation: the broker creation
   time of the durable that delivers it (`consumer_created_at`) and the same instant, to the
   millisecond, as the generation start (`started_at`).
@@ -70,11 +74,29 @@ measured now: it answers `503 billing.unavailable` while either metering flag is
 broker cannot confirm a durable, or when the plan cannot be read. Responses use
 `Cache-Control: private, no-store`.
 
+`GET /internal/v1/billing/quota-status` (`getBillingQuotaStatusInternal`) accepts a token of
+`api-gateway` or `automation-service` with a `system` actor whose ID is the issuer and a verified
+organization; `AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` adds automation-service's keys to the
+trusted issuers. It reads the same counters and allowances as `getBillingUsageInternal`: a metric is
+`exceeded` when its allowance is `limited` and the counter of the current generation for the
+current UTC month has reached it; `unlimited` and `contract` allowances are never exceeded. When API
+calls are exceeded, `retryAfterSeconds` is the whole seconds until the end of the month, rounded
+up, at least 1. A status answers `Cache-Control: private, max-age=60`. It answers
+`503 billing.unavailable` with `private, no-store` under the same conditions as
+`getBillingUsageInternal`, a metering flag off included; its callers fail open.
+
 ## Events emitted
 
 `evt.quota.threshold-reached.v1` records the metric, confirmed used amount, limit and quota
 version for Notification. Its outbox row is committed when a covered generation confirms the
 crossing after retained events have been acknowledged.
+
+With `BILLING_QUOTA_THRESHOLD_V2_ENABLED`, `evt.quota.threshold-reached.v2` is published too. For
+seats and storage, the same confirmation appends v1 and its v2 twin in one transaction, with the
+same `version`, `occurredAt`, `used` and `limit` and `periodStart: null`. For `api-calls` and
+`automation-runs`, only v2 exists: it carries the counter of the month, the `limited` allowance
+recorded with the crossing and the month's start as `periodStart`. With the flag off, only v1 is
+published and no monthly crossing is recorded.
 
 ## Events consumed
 
@@ -121,6 +143,15 @@ delivers it, is never counted, and there is no recovery mechanism.
   retention also loses events: delete the durable before re-enabling so that a new generation starts.
 - No counter is deleted. `used` is the counter of the current generation; earlier generations'
   rows stay in the table and are not served.
+- A monthly crossing is an increment that moves the counter of a month from below 80% of a
+  `limited` allowance of the current plan to at least 80%. A month keeps one crossing: a crossing
+  at the same or a lower allowance than the one recorded for the month changes nothing, so a new
+  generation restarting the counter does not cross the month again. A plan change that raises the
+  allowance above the counter lets the month cross again at the new allowance, with a higher
+  version. The next month starts from zero and crosses again.
+- A pending monthly crossing is confirmed against the counter of its own month and generation and
+  the allowance recorded with it, never against the current month or plan, even after the month
+  has rolled over.
 
 ## Transactions
 
@@ -147,6 +178,16 @@ check of each read, record a generation with one conditional update that takes t
 only accepts a strictly later creation time. An increment holding the shared lock commits into the
 previous generation first; a later one waits and counts into the new generation.
 
+With threshold v2, `RecordMonthlyUsage` also reads the allowance of the current plan in the receipt
+transaction and records the pending crossing there, so a redelivered event records nothing twice.
+The next quota version is the highest of the organization and metric plus one; two crossings of
+different months committing at once collide on the unique version and the later event is
+redelivered. A worker in each replica lists up to 50 pending crossings every 5 seconds in a system
+transaction and confirms each in its organization's transaction: it locks the row, reads the
+counter, appends v2 and marks the row confirmed together, or removes the row when the counter is
+below the threshold. Replicas serialize on the row lock, so a crossing is published once. Pending
+rows left while the flag is off are confirmed once it is on again.
+
 ## Decisions
 
 - The notification threshold follows Organisation › Quotas et usage in the application mockup.
@@ -158,5 +199,9 @@ previous generation first; a later one waits and counts into the new generation.
   An event a recreated durable delivers before its generation is recorded is counted into the
   previous generation and is not shown in the new one. The count stays a lower bound and nothing is
   erased.
+- Monthly crossings are kept per month after confirmation too, to hold the one-crossing-per-month
+  rule across generations; one row per organization, metric and month stays small.
+- The quota status shares the read path of `getBillingUsageInternal` rather than a cache of its
+  own: the callers keep a status for 30 to 60 seconds, which bounds the read rate.
 - A metric that is not measured now answers `503` rather than stale counters or a zero count with an
   invented `measuredSince`: the contract returns 503 when the counters are unavailable.

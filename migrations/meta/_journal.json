@@ -155,6 +155,13 @@
       "when": 1796175491299,
       "tag": "0021_metering_generations",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1796180525780,
+      "tag": "0022_monthly_quota_thresholds",
+      "breakpoints": true
     }
   ]
 }
