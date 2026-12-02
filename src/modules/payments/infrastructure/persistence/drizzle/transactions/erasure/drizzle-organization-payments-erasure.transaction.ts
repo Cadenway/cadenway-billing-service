@@ -6,6 +6,7 @@ import {
 } from '@cadenway/nest-common/database';
 import { z } from 'zod';
 
+import type { OpenCheckout } from '../../../../../application/models/erasure/open-checkout.model.js';
 import type { OrganizationPaymentsErasure } from '../../../../../application/ports/outbound/transactions/erasure/organization-payments-erasure.port.js';
 import { lockBillingEntitlement } from '../subscriptions/lock-billing-entitlement.transaction.js';
 
@@ -27,6 +28,39 @@ const singleRowTables = [
   'subscription_records',
   'stripe_subscription_snapshots',
 ] as const;
+
+const checkoutRow = z.object({
+  provider_key: z.string().min(1),
+  provider_session_id: z.string().nullable(),
+  provider_customer_id: z.string().nullable(),
+  provider_started_at: z.date().nullable(),
+  provider_expires_at: z.coerce.number().int().nullable(),
+  resolved_at: z.date().nullable(),
+  price_id: z.string().nullable(),
+  quantity: z.coerce.number().int().positive().nullable(),
+});
+
+/** Maps a reservation sent to Stripe to what locates its session. */
+function toOpenCheckout(row: z.output<typeof checkoutRow>, organizationId: string): OpenCheckout {
+  const startedAt = row.provider_started_at;
+  return {
+    providerKey: row.provider_key,
+    sessionId: row.provider_session_id,
+    target:
+      startedAt === null || row.price_id === null || row.quantity === null
+        ? null
+        : {
+            organizationId,
+            providerKey: row.provider_key,
+            providerStartedAt: startedAt,
+            sessionId: row.provider_session_id,
+            ...(row.provider_customer_id === null ? {} : { customerId: row.provider_customer_id }),
+            priceId: row.price_id,
+            quantity: row.quantity,
+            expiresAt: row.provider_expires_at ?? undefined,
+          },
+  };
+}
 
 const bindingRow = z.object({
   customer_id: z.string().regex(/^cus_[A-Za-z0-9_]{1,250}$/u),
@@ -65,10 +99,10 @@ export class DrizzleOrganizationPaymentsErasure implements OrganizationPaymentsE
   // #endregion
 
   // #region Methods
-  /** Reads the binding under the entitlement and record locks. */
-  public readBinding(
+  /** Reads the binding and the Checkouts under the entitlement and record locks. */
+  public readDeletionState(
     organizationId: string,
-  ): ReturnType<OrganizationPaymentsErasure['readBinding']> {
+  ): ReturnType<OrganizationPaymentsErasure['readDeletionState']> {
     assertNoActiveTransaction();
     return this.tenant.run(async (scope) => {
       assertTenant(scope, organizationId);
@@ -79,12 +113,28 @@ export class DrizzleOrganizationPaymentsErasure implements OrganizationPaymentsE
          where organization_id = $1 limit 1 for update`,
         [organizationId],
       );
-      if (found.rows[0] === undefined) return { kind: 'unbound' } as const;
-      const binding = bindingRow.parse(found.rows[0]);
+      const binding = found.rows[0] === undefined ? null : bindingRow.parse(found.rows[0]);
+      const attempts = await scope.client.query(
+        `select provider_key, provider_session_id, provider_customer_id, provider_started_at,
+           provider_expires_at, resolved_at, price_id, quantity
+         from stripe_checkout_attempts where organization_id = $1
+         order by created_at, provider_key for update`,
+        [organizationId],
+      );
+      const rows = z.array(checkoutRow).parse(attempts.rows);
       return {
-        kind: 'bound',
-        customerId: binding.customer_id,
-        subscriptionId: binding.subscription_id,
+        kind: 'ready',
+        binding:
+          binding === null
+            ? null
+            : { customerId: binding.customer_id, subscriptionId: binding.subscription_id },
+        openCheckouts: rows
+          .filter((row) => row.provider_started_at !== null && row.resolved_at === null)
+          .map((row) => toOpenCheckout(row, organizationId)),
+        checkouts: rows.map((row) => ({
+          providerKey: row.provider_key,
+          sessionId: row.provider_session_id,
+        })),
       } as const;
     });
   }

@@ -7,9 +7,10 @@ import type { FactoryProvider } from '@nestjs/common';
 
 import { CompleteOrganizationErasure } from '../../../../application/use-cases/commands/erasure/complete-organization-erasure/complete-organization-erasure.use-case.js';
 import { PostponeOrganizationErasure } from '../../../../application/use-cases/commands/erasure/postpone-organization-erasure/postpone-organization-erasure.use-case.js';
-import { RecordErasedStripeCustomer } from '../../../../application/use-cases/commands/erasure/record-erased-stripe-customer/record-erased-stripe-customer.use-case.js';
+import { RecordErasedStripeReferences } from '../../../../application/use-cases/commands/erasure/record-erased-stripe-references/record-erased-stripe-references.use-case.js';
 import { RecordOrganizationDeletion } from '../../../../application/use-cases/commands/tombstones/record-organization-deletion/record-organization-deletion.use-case.js';
 import { ListPendingErasures } from '../../../../application/use-cases/queries/erasure/list-pending-erasures/list-pending-erasures.use-case.js';
+import { CheckDeletedStripeCheckout } from '../../../../application/use-cases/queries/tombstones/check-deleted-stripe-checkout/check-deleted-stripe-checkout.use-case.js';
 import { CheckDeletedStripeCustomer } from '../../../../application/use-cases/queries/tombstones/check-deleted-stripe-customer/check-deleted-stripe-customer.use-case.js';
 import { CheckOrganizationDeleted } from '../../../../application/use-cases/queries/tombstones/check-organization-deleted/check-organization-deleted.use-case.js';
 import { DrizzleOrganizationErasureLedger } from '../../../../infrastructure/persistence/drizzle/repositories/erasure/drizzle-organization-erasure-ledger.repository.js';
@@ -50,6 +51,17 @@ export const checkDeletedStripeCustomerProvider: FactoryProvider<CheckDeletedStr
     new CheckDeletedStripeCustomer(new DrizzleOrganizationTombstoneRepository(tenant, system)),
 };
 
+/** The lookup of Checkout deliveries for the sessions of deleted organizations. */
+export const checkDeletedStripeCheckoutProvider: FactoryProvider<CheckDeletedStripeCheckout> = {
+  provide: CheckDeletedStripeCheckout,
+  inject: runners,
+  useFactory: (
+    tenant: TenantTransactionRunner<DatabaseSchema>,
+    system: SystemTransactionRunner<DatabaseSchema>,
+  ): CheckDeletedStripeCheckout =>
+    new CheckDeletedStripeCheckout(new DrizzleOrganizationTombstoneRepository(tenant, system)),
+};
+
 /** Lists the due erasures. */
 export const listPendingErasuresProvider: FactoryProvider<ListPendingErasures> = {
   provide: ListPendingErasures,
@@ -61,15 +73,15 @@ export const listPendingErasuresProvider: FactoryProvider<ListPendingErasures> =
     new ListPendingErasures(new DrizzleOrganizationErasureLedger(tenant, system)),
 };
 
-/** Keeps the Stripe customer of a deleted organization. */
-export const recordErasedStripeCustomerProvider: FactoryProvider<RecordErasedStripeCustomer> = {
-  provide: RecordErasedStripeCustomer,
+/** Keeps the Stripe customer and Checkouts of a deleted organization. */
+export const recordErasedStripeReferencesProvider: FactoryProvider<RecordErasedStripeReferences> = {
+  provide: RecordErasedStripeReferences,
   inject: runners,
   useFactory: (
     tenant: TenantTransactionRunner<DatabaseSchema>,
     system: SystemTransactionRunner<DatabaseSchema>,
-  ): RecordErasedStripeCustomer =>
-    new RecordErasedStripeCustomer(new DrizzleOrganizationErasureLedger(tenant, system)),
+  ): RecordErasedStripeReferences =>
+    new RecordErasedStripeReferences(new DrizzleOrganizationErasureLedger(tenant, system)),
 };
 
 /** Marks erasures complete. */

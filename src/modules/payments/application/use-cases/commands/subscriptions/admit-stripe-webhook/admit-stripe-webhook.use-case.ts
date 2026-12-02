@@ -38,7 +38,15 @@ export class AdmitStripeWebhook {
       if (this.durable !== null && delivery.providerKey !== undefined) {
         if (await this.durable.checkoutAttempts.hasSettlement(delivery.eventId)) return 'accepted';
         const attempt = await this.durable.checkoutAttempts.resolve(delivery.providerKey);
-        if (attempt === null) return 'unavailable';
+        if (attempt === null) {
+          // The reservation of a deleted organization is erased; its Checkout is acknowledged.
+          return (await this.tombstones?.isCheckoutDeleted({
+            providerKey: delivery.providerKey,
+            sessionId: delivery.sessionId,
+          })) === true
+            ? 'accepted'
+            : 'unavailable';
+        }
         if (await this.isDeleted(attempt.organizationId)) return 'accepted';
         const recorded = await this.durable.enqueue({
           kind: 'checkout',

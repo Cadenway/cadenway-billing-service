@@ -1,6 +1,7 @@
 import { resolveStripeSubscription } from '../../../../../domain/policies/subscriptions/stripe-subscription.policy.js';
 import type { StripeSubscriptionReconciliation } from '../../../../../domain/value-objects/subscriptions/stripe-subscription-reconciliation.value-object.js';
 import type { StripeCheckoutSession } from '../../../../models/checkout/stripe-checkout-session.model.js';
+import type { DeletedOrganizationReader } from '../../../../ports/outbound/billing/tombstones/deleted-organization-reader.port.js';
 import type { StripeCheckoutAttemptReader } from '../../../../ports/outbound/persistence/checkout/stripe-checkout-attempt-reader.port.js';
 import type { StripeCheckoutSessionReader } from '../../../../ports/outbound/providers/checkout/stripe-checkout-session-reader.port.js';
 import type { StripeSubscriptionProvider } from '../../../../ports/outbound/providers/subscriptions/stripe-subscription-provider.port.js';
@@ -8,7 +9,12 @@ import type { StripeCheckoutSettlement } from '../../../../ports/outbound/transa
 import type { ReconcileStripeCheckoutInput } from './reconcile-stripe-checkout.input.js';
 import type { ReconcileStripeCheckoutOutput } from './reconcile-stripe-checkout.output.js';
 
-/** Reconciles an authenticated Checkout delivery against Billing's reservation and Stripe. */
+/**
+ * Reconciles an authenticated Checkout delivery against Billing's reservation and Stripe. A
+ * Checkout of an organization deleted for good, whether its reservation remains or is erased,
+ * settles nothing and is acknowledged: the deletion expires its session or cancels its
+ * subscription.
+ */
 export class ReconcileStripeCheckout {
   // #region Constructor
   /** Binds current provider reads and one atomic tenant settlement. */
@@ -19,6 +25,10 @@ export class ReconcileStripeCheckout {
     private readonly settlement: StripeCheckoutSettlement,
     private readonly settings: StripeSubscriptionReconciliation['settings'],
     private readonly coverSeats?: (organizationId: string) => Promise<unknown>,
+    private readonly tombstones?: Pick<
+      DeletedOrganizationReader,
+      'isDeleted' | 'isCheckoutDeleted'
+    >,
   ) {}
   // #endregion
 
@@ -33,13 +43,21 @@ export class ReconcileStripeCheckout {
     if (session === null) return { status: 'retry' };
     const attempt = await this.attempts.resolve(session.providerKey);
     if (attempt === null) {
-      return { status: (await this.attempts.hasSettlement(input.eventId)) ? 'duplicate' : 'retry' };
+      if (await this.attempts.hasSettlement(input.eventId)) return { status: 'duplicate' };
+      const erased = await this.tombstones?.isCheckoutDeleted({
+        providerKey: session.providerKey,
+        sessionId: session.sessionId,
+      });
+      return { status: erased === true ? 'unchanged' : 'retry' };
     }
     if (
       input.expectedOrganizationId !== undefined &&
       attempt.organizationId !== input.expectedOrganizationId
     ) {
       return { status: 'retry' };
+    }
+    if ((await this.tombstones?.isDeleted(attempt.organizationId)) === true) {
+      return { status: 'unchanged' };
     }
 
     return this.settle(attempt.organizationId, input.eventId, session);

@@ -3,8 +3,8 @@
 ## Purpose
 
 Carries out Billing's final side effects of `organization.deleted.v1`
-(`openapi/internal/billing-service.yaml`, "Deletion of an organization"): the cancellation of the
-Stripe subscription, then the erasure of the rows of every Billing module, in resumable batches.
+(`openapi/internal/billing-service.yaml`, "Deletion of an organization"): the end of the open
+Checkout sessions and the cancellation of the Stripe subscriptions, then the erasure of the rows of every Billing module, in resumable batches.
 It owns no table and no rule of the modules it drives: each module cancels or erases its own data
 through its public entry.
 
@@ -31,8 +31,9 @@ None. The Tombstones module consumes `organization.deleted.v1`.
 
 ## Invariants
 
-- The subscription is cancelled before any row is erased, and the Stripe customer is kept on the
-  tombstone before the binding is erased.
+- The open Checkout sessions are expired and every subscription, a Checkout's completed meanwhile
+  included, is cancelled before any row is erased; the Stripe customer and every Checkout are kept
+  on the tombstone before the binding and the reservations are erased.
 - The order is Payments, Usage, Sales, then the kit rows; the erasure is complete only when every
   module reports no row left, and the tombstone stays.
 - Every step is idempotent: an attempt interrupted anywhere resumes from what remains, and two

@@ -138,23 +138,31 @@ None. The Tombstones module consumes `organization.deleted.v1`; Payments checks 
 
 ## Invariants
 
-- Deletion of an organization: `CancelDeletedOrganizationSubscription` cancels the bound Stripe
-  subscription at once (`prorate: false`, `invoice_now: false`: no proration credit, no refund,
-  no final invoice), keeps the customer and its invoices at Stripe, and completes only once a
-  Stripe read shows it `canceled` (or `incomplete_expired`). It waits while a reservation is
-  unresolved, and the tombstone, checked in the reservation transaction, refuses every new owner or
-  system reservation, so it is serialized with the subscription mutations. Its provider key is
-  `billing_deletion_<erasure key>:cancel-now`, the erasure key being the id of
-  `organization.deleted.v1` (or an id generated for a recovered deletion): a retry inside Stripe's
-  window replays it, a later one is refused for the ended subscription and the read decides.
+- Deletion of an organization: `CancelDeletedOrganizationSubscription` first ends every Checkout
+  reservation sent to Stripe and not resolved: it locates its session when the id was never
+  committed (a reservation Stripe cannot find is closed only once its absolute expiry has passed),
+  expires an open session (`checkout.sessions.expire`) and reads it again, so a session that
+  completed meanwhile yields its subscription. It then cancels at once the bound subscription and
+  every such Checkout subscription (`prorate: false`, `invoice_now: false`: no proration credit,
+  no refund, no final invoice), keeps the customers and their invoices at Stripe, and completes
+  only once Stripe reads show every session ended and every subscription `canceled` (or
+  `incomplete_expired`). It waits while a reservation is unresolved, and the tombstone, checked in
+  the reservation transaction, refuses every new owner or system reservation, so it is serialized
+  with the subscription mutations. Its idempotency keys derive from
+  `billing_deletion_<erasure key>`, the erasure key being the id of `organization.deleted.v1` (or
+  an id generated for a recovered deletion): `:<subscription>:cancel-now` and
+  `:<session>:expire`. A retry inside Stripe's window replays them, a later one is refused for an
+  ended session or subscription and the read decides. It reports the customer and every Checkout
+  of the organization, which the tombstone keeps before the erasure.
   `EraseOrganizationPayments` then deletes, 500 rows per table and transaction under the
   entitlement lock, the Checkout receipts and reservations, the webhook inbox, the reconciliation
   receipts, the idempotency records, then the binding, the record and the snapshot.
 - A deleted organization reads no entitlement (`GetBillingEntitlement` rejects, so the
   entitlement, usage and quota status routes answer `503 billing.unavailable`), migrates no Free
   limits and reserves no mutation. A Stripe delivery for it, through its binding, its Checkout
-  reservation, the inbox or, once the binding is erased, the customer kept on its tombstone, is
-  acknowledged (204 or settled) and ignored.
+  reservation, the inbox or, once its rows are erased, the customer or the Checkout (client
+  reference or session) kept on its tombstone, is acknowledged (204 or settled) and ignored;
+  Checkout settlement settles nothing for it.
 
 - The original UTF-8 request bytes are bounded by the service JSON body limit.
 - The signature header contains one recent timestamp and a valid Stripe `v1` signature for an

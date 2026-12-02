@@ -146,10 +146,14 @@ const paymentsTables = [
 const salesTables = ['sales_request_keys', 'sales_requests'] as const;
 
 /** Tables of the tombstones module; the recovery cursor carries no organization. */
-const tombstonesTables = ['organization_deletion_recovery', 'organization_tombstones'] as const;
+const tombstonesTables = [
+  'organization_deletion_recovery',
+  'organization_tombstone_checkouts',
+  'organization_tombstones',
+] as const;
 
 /** Migrations applied on a clean or upgraded database. */
-const migrationCount = 24;
+const migrationCount = 25;
 const stripeFixtureKey = 'whsec_fixture';
 const stripeTeamPrice = 'price_team_fixture';
 
@@ -913,6 +917,11 @@ describe('billing-service wiring', () => {
         relrowsecurity: false,
         relforcerowsecurity: false,
       },
+      {
+        relname: 'organization_tombstone_checkouts',
+        relrowsecurity: true,
+        relforcerowsecurity: true,
+      },
       { relname: 'organization_tombstones', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'outbox_events', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'processed_events', relrowsecurity: false, relforcerowsecurity: false },
@@ -932,6 +941,14 @@ describe('billing-service wiring', () => {
     const expectedPolicies = [
       { tablename: 'event_versions', policyname: 'event_versions_organization_isolation' },
       { tablename: 'idempotency_keys', policyname: 'idempotency_keys_organization_isolation' },
+      {
+        tablename: 'organization_tombstone_checkouts',
+        policyname: 'organization_tombstone_checkouts_tenant_isolation',
+      },
+      {
+        tablename: 'organization_tombstone_checkouts',
+        policyname: 'organization_tombstone_checkouts_system_select',
+      },
       {
         tablename: 'organization_tombstones',
         policyname: 'organization_tombstones_tenant_isolation',

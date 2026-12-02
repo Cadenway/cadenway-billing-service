@@ -24,14 +24,18 @@ function eraser(
 }
 
 describe('EraseDeletedOrganization', () => {
-  it('cancels the subscription, keeps the customer, then erases every module in order', async () => {
+  it('ends the Stripe billing, keeps its references, then erases every module in order', async () => {
     const calls: string[] = [];
     const cancel = vi.fn(() => {
       calls.push('cancel');
-      return Promise.resolve({ status: 'cancelled' as const, customerId: 'cus_atelier_nord' });
+      return Promise.resolve({
+        status: 'cancelled' as const,
+        customerId: 'cus_atelier_nord',
+        checkouts: [{ providerKey: 'checkout_atelier_nord', sessionId: 'cs_test_atelier' }],
+      });
     });
-    const recordStripeCustomer = vi.fn(() => {
-      calls.push('customer');
+    const recordStripeReferences = vi.fn(() => {
+      calls.push('references');
       return Promise.resolve();
     });
     const complete = vi.fn(() => {
@@ -40,7 +44,7 @@ describe('EraseDeletedOrganization', () => {
     });
 
     await expect(
-      new EraseDeletedOrganization({ cancel }, { recordStripeCustomer, complete }, [
+      new EraseDeletedOrganization({ cancel }, { recordStripeReferences, complete }, [
         eraser('payments', ['more', 'done'], calls),
         eraser('usage', ['done'], calls),
         eraser('sales', ['done'], calls),
@@ -48,10 +52,13 @@ describe('EraseDeletedOrganization', () => {
       ]).execute({ organizationId: atelierNordId, erasureKey }),
     ).resolves.toBe('erased');
     expect(cancel).toHaveBeenCalledExactlyOnceWith(atelierNordId, erasureKey);
-    expect(recordStripeCustomer).toHaveBeenCalledExactlyOnceWith(atelierNordId, 'cus_atelier_nord');
+    expect(recordStripeReferences).toHaveBeenCalledExactlyOnceWith(atelierNordId, {
+      customerId: 'cus_atelier_nord',
+      checkouts: [{ providerKey: 'checkout_atelier_nord', sessionId: 'cs_test_atelier' }],
+    });
     expect(calls).toEqual([
       'cancel',
-      'customer',
+      'references',
       'payments',
       'payments',
       'usage',
@@ -63,20 +70,24 @@ describe('EraseDeletedOrganization', () => {
 
   it('erases nothing while the cancellation is deferred, but keeps the customer already read', async () => {
     const calls: string[] = [];
-    const recordStripeCustomer = vi.fn(() => Promise.resolve());
+    const recordStripeReferences = vi.fn(() => Promise.resolve());
     const complete = vi.fn(() => Promise.resolve());
 
     await expect(
       new EraseDeletedOrganization(
         {
           cancel: () =>
-            Promise.resolve({ status: 'deferred' as const, customerId: 'cus_atelier_nord' }),
+            Promise.resolve({
+              status: 'deferred' as const,
+              customerId: 'cus_atelier_nord',
+              checkouts: [],
+            }),
         },
-        { recordStripeCustomer, complete },
+        { recordStripeReferences, complete },
         [eraser('payments', ['done'], calls)],
       ).execute({ organizationId: atelierNordId, erasureKey }),
     ).resolves.toBe('deferred');
-    expect(recordStripeCustomer).toHaveBeenCalledOnce();
+    expect(recordStripeReferences).toHaveBeenCalledOnce();
     expect(calls).toEqual([]);
     expect(complete).not.toHaveBeenCalled();
   });
@@ -86,8 +97,11 @@ describe('EraseDeletedOrganization', () => {
     const complete = vi.fn(() => Promise.resolve());
     const payments = eraser('payments', ['deferred', 'done'], calls);
     const erase = new EraseDeletedOrganization(
-      { cancel: () => Promise.resolve({ status: 'unbound' as const, customerId: null }) },
-      { recordStripeCustomer: () => Promise.resolve(), complete },
+      {
+        cancel: () =>
+          Promise.resolve({ status: 'unbound' as const, customerId: null, checkouts: [] }),
+      },
+      { recordStripeReferences: () => Promise.resolve(), complete },
       [payments, eraser('usage', ['done'], calls)],
     );
 

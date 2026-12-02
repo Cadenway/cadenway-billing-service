@@ -15,8 +15,9 @@ drives the erasure and each module erases its own tables.
 | `tombstones.module`                               | `payments`, `usage`, `sales`, `erasure` |
 | `public/tombstones/check-organization-deleted`    | `payments`, `usage`, `sales`            |
 | `public/tombstones/check-deleted-stripe-customer` | `payments`                              |
+| `public/tombstones/check-deleted-stripe-checkout` | `payments`                              |
 | `public/erasure/list-pending-erasures`            | `erasure`                               |
-| `public/erasure/record-erased-stripe-customer`    | `erasure`                               |
+| `public/erasure/record-erased-stripe-references`  | `erasure`                               |
 | `public/erasure/complete-organization-erasure`    | `erasure`                               |
 | `public/erasure/postpone-organization-erasure`    | `erasure`                               |
 
@@ -28,11 +29,17 @@ drives the erasure and each module erases its own tables.
   deletion), the Stripe customer kept for later deliveries, and the erasure attempts, next due time
   and completion. Forced tenant RLS; system transactions may only read it (the due erasures, the
   customer lookup of a Stripe delivery).
+- `organization_tombstone_checkouts`: every Checkout of a deleted organization, by Billing's client
+  reference (`checkout_...`) with its Stripe session when known, kept so that a Checkout delivery
+  after the erasure of its reservation is acknowledged. Forced tenant RLS, system read only.
 - `organization_deletion_recovery`: the cursor of organization-service's export Billing reads
-  next and when it last reached the end. No organization data, no RLS, like `usage_metering_starts`.
+  next, when the current scan started from the first page and when it last reached the end. No
+  organization data, no RLS, like `usage_metering_starts`.
 
-Migration `0023_organization_tombstones.sql` creates both tables. Rollback: the previous binary
-ignores them; the tombstones must stay for the deletion to remain final.
+Migration `0023_organization_tombstones.sql` creates the tombstones and the recovery row;
+`0024_organization_deletion_checkouts.sql` adds the Checkouts of the tombstones and the start of
+the current scan. Rollback: the previous binary ignores them; the tombstones must stay for the
+deletion to remain final.
 
 ## API
 
@@ -64,7 +71,10 @@ nothing during the grace period (`asyncapi/organization-service.yaml`, `x-consum
   what it wrote, or sees the tombstone: nothing recreates rows of a deleted organization.
 - Recovery starts only once the consumer is registered, so a deletion committed during a scan
   reaches Billing as an event. The cursor is stored after each recorded page; the end of the
-  export keeps the cursor of its last page, which the next pass reads again.
+  export keeps the cursor of its last page, which the next pass reads again. A cursor
+  organization-service refuses (`400 request.invalid`) restarts the scan from the first page, and
+  a full scan from the first page starts again every day.
+- The erasure of recorded tombstones runs on its own schedule, whatever the export answers.
 - An erasure is never abandoned: a deferred or failed attempt is postponed by 30 seconds doubling
   up to one hour.
 

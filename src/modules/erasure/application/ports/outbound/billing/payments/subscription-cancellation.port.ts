@@ -2,8 +2,9 @@
 export interface SubscriptionCancellation {
   // #region Properties
   /**
-   * Cancels the bound subscription at once, in the organization's context. `deferred` means try
-   * again later; `customerId` is the bound Stripe customer, `null` without a binding.
+   * Expires the open Checkout sessions and cancels at once the subscriptions of the organization,
+   * in its context. `deferred` means try again later; `customerId` is its Stripe customer,
+   * `null` without one, and `checkouts` every Checkout it started.
    */
   readonly cancel: (
     organizationId: string,
@@ -11,6 +12,10 @@ export interface SubscriptionCancellation {
   ) => Promise<{
     readonly status: 'cancelled' | 'unbound' | 'deferred';
     readonly customerId: string | null;
+    readonly checkouts: readonly {
+      readonly providerKey: string;
+      readonly sessionId: string | null;
+    }[];
   }>;
   // #endregion
 }

@@ -272,3 +272,47 @@ describe('ReconcileStripeCheckout', () => {
     });
   });
 });
+
+describe('ReconcileStripeCheckout for a deleted organization', () => {
+  it('settles nothing for the Checkout of a deleted organization and acknowledges it', async () => {
+    const { attempts, sessions, subscriptions, settlement } = setup();
+    const useCase = new ReconcileStripeCheckout(
+      attempts,
+      sessions,
+      subscriptions,
+      settlement,
+      settings,
+      undefined,
+      {
+        isDeleted: (organizationId) => Promise.resolve(organizationId === 'tenant-a'),
+        isCheckoutDeleted: () => Promise.resolve(false),
+      },
+    );
+    await expect(useCase.execute(input)).resolves.toEqual({ status: 'unchanged' });
+    expect(subscriptions.retrieve).not.toHaveBeenCalled();
+    expect(settlement.settle).not.toHaveBeenCalled();
+  });
+
+  it('acknowledges a Checkout whose reservation the erasure removed, and retries any other', async () => {
+    const { attempts, sessions, subscriptions, settlement } = setup();
+    vi.mocked(attempts.resolve).mockResolvedValue(null);
+    const isCheckoutDeleted = vi.fn(() => Promise.resolve(true));
+    const useCase = new ReconcileStripeCheckout(
+      attempts,
+      sessions,
+      subscriptions,
+      settlement,
+      settings,
+      undefined,
+      { isDeleted: () => Promise.resolve(false), isCheckoutDeleted },
+    );
+    await expect(useCase.execute(input)).resolves.toEqual({ status: 'unchanged' });
+    expect(isCheckoutDeleted).toHaveBeenCalledExactlyOnceWith({
+      providerKey: 'checkout_fixture',
+      sessionId: 'cs_fixture',
+    });
+    isCheckoutDeleted.mockResolvedValue(false);
+    await expect(useCase.execute(input)).resolves.toEqual({ status: 'retry' });
+    expect(settlement.settle).not.toHaveBeenCalled();
+  });
+});

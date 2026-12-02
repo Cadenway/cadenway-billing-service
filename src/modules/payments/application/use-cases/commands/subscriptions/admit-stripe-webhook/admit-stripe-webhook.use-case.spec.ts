@@ -227,7 +227,11 @@ describe('AdmitStripeWebhook for a deleted organization', () => {
       settle,
       null,
       null,
-      { isDeleted, isStripeCustomerDeleted: () => Promise.resolve(false) },
+      {
+        isDeleted,
+        isStripeCustomerDeleted: () => Promise.resolve(false),
+        isCheckoutDeleted: () => Promise.resolve(false),
+      },
     );
 
     await expect(useCase.execute(input)).resolves.toBe('accepted');
@@ -241,7 +245,11 @@ describe('AdmitStripeWebhook for a deleted organization', () => {
     const isStripeCustomerDeleted = vi.fn((customerId: string) =>
       Promise.resolve(customerId === 'cus_test'),
     );
-    const tombstones = { isDeleted: () => Promise.resolve(false), isStripeCustomerDeleted };
+    const tombstones = {
+      isDeleted: () => Promise.resolve(false),
+      isStripeCustomerDeleted,
+      isCheckoutDeleted: () => Promise.resolve(false),
+    };
 
     await expect(
       new AdmitStripeWebhook(
@@ -265,5 +273,46 @@ describe('AdmitStripeWebhook for a deleted organization', () => {
       ).execute(input),
     ).resolves.toBe('unavailable');
     expect(settle).not.toHaveBeenCalled();
+  });
+});
+
+describe('AdmitStripeWebhook for the Checkout of a deleted organization', () => {
+  it('acknowledges a Checkout delivery whose reservation the erasure removed', async () => {
+    const { authenticate, hasSettlement, resolve, settle } = setup();
+    authenticate.mockReturnValue({
+      kind: 'checkout',
+      eventId: 'evt_expired',
+      sessionId: 'cs_test_atelier',
+      providerKey: 'checkout_atelier_nord',
+    });
+    const enqueue = vi.fn<StripeWebhookInbox['enqueue']>();
+    const isCheckoutDeleted = vi.fn(() => Promise.resolve(true));
+    const useCase = new AdmitStripeWebhook(
+      authenticate,
+      { hasSettlement, resolve },
+      settle,
+      vi.fn<ReconcileStripeCheckout['execute']>(),
+      {
+        checkoutAttempts: {
+          hasSettlement: () => Promise.resolve(false),
+          resolve: () => Promise.resolve(null),
+        } satisfies StripeCheckoutAttemptReader,
+        enqueue,
+      },
+      {
+        isDeleted: () => Promise.resolve(false),
+        isStripeCustomerDeleted: () => Promise.resolve(false),
+        isCheckoutDeleted,
+      },
+    );
+
+    await expect(useCase.execute(input)).resolves.toBe('accepted');
+    expect(isCheckoutDeleted).toHaveBeenCalledExactlyOnceWith({
+      providerKey: 'checkout_atelier_nord',
+      sessionId: 'cs_test_atelier',
+    });
+    expect(enqueue).not.toHaveBeenCalled();
+    isCheckoutDeleted.mockResolvedValue(false);
+    await expect(useCase.execute(input)).resolves.toBe('unavailable');
   });
 });

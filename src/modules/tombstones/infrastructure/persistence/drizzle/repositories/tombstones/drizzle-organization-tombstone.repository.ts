@@ -92,5 +92,25 @@ export class DrizzleOrganizationTombstoneRepository implements OrganizationTombs
       { readOnly: true },
     );
   }
+
+  /** Looks the Checkout up by client reference or session across tenants, read-only. */
+  public isCheckoutDeleted(
+    checkout: Parameters<OrganizationTombstoneStore['isCheckoutDeleted']>[0],
+  ): Promise<boolean> {
+    if (checkout.providerKey === null && checkout.sessionId === null) {
+      return Promise.resolve(false);
+    }
+    return this.system.run(
+      async (scope) => {
+        const found = await scope.client.query(
+          `select 1 from organization_tombstone_checkouts
+           where provider_key = $1 or session_id = $2 limit 1`,
+          [checkout.providerKey, checkout.sessionId],
+        );
+        return found.rows.length === 1;
+      },
+      { readOnly: true },
+    );
+  }
   // #endregion
 }

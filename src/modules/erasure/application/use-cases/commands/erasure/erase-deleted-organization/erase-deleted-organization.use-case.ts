@@ -19,7 +19,7 @@ export class EraseDeletedOrganization {
   /** Receives the cancellation, the ledger and the erasers in erasure order. */
   public constructor(
     private readonly subscription: SubscriptionCancellation,
-    private readonly ledger: Pick<ErasureLedger, 'recordStripeCustomer' | 'complete'>,
+    private readonly ledger: Pick<ErasureLedger, 'recordStripeReferences' | 'complete'>,
     private readonly erasers: readonly OrganizationRowsEraser[],
   ) {}
   // #endregion
@@ -29,8 +29,11 @@ export class EraseDeletedOrganization {
   public async execute(input: EraseDeletedOrganizationInput): Promise<'erased' | 'deferred'> {
     const { organizationId } = input;
     const cancellation = await this.subscription.cancel(organizationId, input.erasureKey);
-    if (cancellation.customerId !== null) {
-      await this.ledger.recordStripeCustomer(organizationId, cancellation.customerId);
+    if (cancellation.customerId !== null || cancellation.checkouts.length > 0) {
+      await this.ledger.recordStripeReferences(organizationId, {
+        customerId: cancellation.customerId,
+        checkouts: cancellation.checkouts,
+      });
     }
     if (cancellation.status === 'deferred') return 'deferred';
     for (const eraser of this.erasers) {

@@ -1,5 +1,5 @@
 import { ListDeletedOrganizationsInternalResponse } from '@cadenway/contracts/validators/internal/organization-service';
-import type { InternalHttpClient } from '@cadenway/nest-common';
+import { toProblem, type InternalHttpClient } from '@cadenway/nest-common';
 import { assertNoActiveTransaction } from '@cadenway/nest-common/database';
 
 import type { DeletedOrganizationSource } from '../../../application/ports/outbound/organization/deletions/deleted-organization-source.port.js';
@@ -13,7 +13,8 @@ const maxPageBytes = 256 * 1_024;
 /**
  * Reads `listDeletedOrganizationsInternal` of organization-service as the `billing-service`
  * system actor, without organization, role or scopes (the operation refuses an organization-scoped
- * token), outside any Billing transaction. An unexpected status, media type, size or body rejects.
+ * token), outside any Billing transaction. A refused cursor answers `cursor-rejected`; an unexpected
+ * status, media type, size or body rejects.
  */
 export function createOrganizationDeletedOrganizationsSource(
   client: Pick<InternalHttpClient, 'fetch'>,
@@ -24,13 +25,23 @@ export function createOrganizationDeletedOrganizationsSource(
       const query = new URLSearchParams({ limit: String(limit) });
       if (cursor !== null) query.set('cursor', cursor);
       const signal = AbortSignal.timeout(pageTimeoutMs);
-      const response = await client.fetch(`/internal/v1/deleted-organizations?${query}`, {
-        claims: { actor: { type: 'system', id: 'billing-service' }, organizationId: null },
-        cache: 'no-store',
-        redirect: 'error',
-        signal,
-        streamTimeoutMs: pageTimeoutMs,
-      });
+      let response: Response;
+      try {
+        response = await client.fetch(`/internal/v1/deleted-organizations?${query}`, {
+          claims: { actor: { type: 'system', id: 'billing-service' }, organizationId: null },
+          cache: 'no-store',
+          redirect: 'error',
+          signal,
+          streamTimeoutMs: pageTimeoutMs,
+        });
+      } catch (error: unknown) {
+        // An invalid cursor answers 400 request.invalid; the scan starts again from the first page.
+        const problem = toProblem(error);
+        if (cursor !== null && problem.status === 400 && problem.code === 'request.invalid') {
+          return 'cursor-rejected';
+        }
+        throw error;
+      }
       const mediaType = response.headers
         .get('content-type')
         ?.split(';', 1)[0]

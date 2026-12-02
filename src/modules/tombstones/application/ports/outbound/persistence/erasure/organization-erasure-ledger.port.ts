@@ -6,8 +6,20 @@ export interface OrganizationErasureLedger {
   /** Lists due erasures across organizations, oldest due first. */
   readonly listPending: (limit: number) => Promise<readonly PendingErasure[]>;
 
-  /** Keeps the Stripe customer of the organization for the deliveries after the erasure. */
-  readonly recordStripeCustomer: (organizationId: string, customerId: string) => Promise<void>;
+  /**
+   * Keeps the Stripe customer and the Checkouts of the organization for the deliveries after the
+   * erasure; references already kept stay as they are.
+   */
+  readonly recordStripeReferences: (
+    organizationId: string,
+    references: {
+      readonly customerId: string | null;
+      readonly checkouts: readonly {
+        readonly providerKey: string;
+        readonly sessionId: string | null;
+      }[];
+    },
+  ) => Promise<void>;
 
   /** Marks the erasure of the organization complete. */
   readonly complete: (organizationId: string) => Promise<void>;

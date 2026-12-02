@@ -14,5 +14,14 @@ export interface DeletedOrganizationReader {
 
   /** Whether a Stripe customer belonged to an organization deleted since, outside transactions. */
   readonly isStripeCustomerDeleted: (customerId: string) => Promise<boolean>;
+
+  /**
+   * Whether a Checkout, by Billing's client reference or by Stripe session, belonged to an
+   * organization deleted since, outside transactions.
+   */
+  readonly isCheckoutDeleted: (checkout: {
+    readonly providerKey: string | null;
+    readonly sessionId: string | null;
+  }) => Promise<boolean>;
   // #endregion
 }

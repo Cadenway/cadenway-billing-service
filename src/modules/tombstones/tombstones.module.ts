@@ -2,8 +2,9 @@ import { Module } from '@nestjs/common';
 
 import { CompleteOrganizationErasure } from './application/use-cases/commands/erasure/complete-organization-erasure/complete-organization-erasure.use-case.js';
 import { PostponeOrganizationErasure } from './application/use-cases/commands/erasure/postpone-organization-erasure/postpone-organization-erasure.use-case.js';
-import { RecordErasedStripeCustomer } from './application/use-cases/commands/erasure/record-erased-stripe-customer/record-erased-stripe-customer.use-case.js';
+import { RecordErasedStripeReferences } from './application/use-cases/commands/erasure/record-erased-stripe-references/record-erased-stripe-references.use-case.js';
 import { ListPendingErasures } from './application/use-cases/queries/erasure/list-pending-erasures/list-pending-erasures.use-case.js';
+import { CheckDeletedStripeCheckout } from './application/use-cases/queries/tombstones/check-deleted-stripe-checkout/check-deleted-stripe-checkout.use-case.js';
 import { CheckDeletedStripeCustomer } from './application/use-cases/queries/tombstones/check-deleted-stripe-customer/check-deleted-stripe-customer.use-case.js';
 import { CheckOrganizationDeleted } from './application/use-cases/queries/tombstones/check-organization-deleted/check-organization-deleted.use-case.js';
 import {
@@ -11,12 +12,13 @@ import {
   organizationDeletedHandlerProvider,
 } from './composition/providers/adapters/recovery/deleted-organization-recovery.provider.js';
 import {
+  checkDeletedStripeCheckoutProvider,
   checkDeletedStripeCustomerProvider,
   checkOrganizationDeletedProvider,
   completeOrganizationErasureProvider,
   listPendingErasuresProvider,
   postponeOrganizationErasureProvider,
-  recordErasedStripeCustomerProvider,
+  recordErasedStripeReferencesProvider,
   recordOrganizationDeletionProvider,
 } from './composition/providers/use-cases/tombstones/organization-tombstones.provider.js';
 
@@ -25,9 +27,10 @@ import {
   providers: [
     recordOrganizationDeletionProvider,
     checkOrganizationDeletedProvider,
+    checkDeletedStripeCheckoutProvider,
     checkDeletedStripeCustomerProvider,
     listPendingErasuresProvider,
-    recordErasedStripeCustomerProvider,
+    recordErasedStripeReferencesProvider,
     completeOrganizationErasureProvider,
     postponeOrganizationErasureProvider,
     organizationDeletedHandlerProvider,
@@ -36,8 +39,9 @@ import {
   exports: [
     CheckOrganizationDeleted,
     CheckDeletedStripeCustomer,
+    CheckDeletedStripeCheckout,
     ListPendingErasures,
-    RecordErasedStripeCustomer,
+    RecordErasedStripeReferences,
     CompleteOrganizationErasure,
     PostponeOrganizationErasure,
   ],

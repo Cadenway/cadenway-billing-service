@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
   check,
+  foreignKey,
   index,
   integer,
   pgPolicy,
@@ -64,14 +65,58 @@ export const organizationTombstones = pgTable(
 ).enableRLS();
 
 /**
+ * The Checkouts of each deleted organization, kept with its tombstone: a Checkout delivery that
+ * arrives after the erasure of its reservation (a session expired by the deletion, or one that
+ * completed meanwhile) is recognised by Billing's client reference or by its Stripe session, and
+ * acknowledged instead of retried.
+ */
+export const organizationTombstoneCheckouts = pgTable(
+  'organization_tombstone_checkouts',
+  {
+    providerKey: text('provider_key').primaryKey(),
+    organizationId: uuid('organization_id').notNull(),
+    sessionId: text('session_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('organization_tombstone_checkouts_session')
+      .on(table.sessionId)
+      .where(sql`${table.sessionId} is not null`),
+    check(
+      'organization_tombstone_checkouts_provider_key_check',
+      sql`${table.providerKey} ~ '^checkout_[A-Za-z0-9_-]{1,246}$'`,
+    ),
+    check(
+      'organization_tombstone_checkouts_session_check',
+      sql`${table.sessionId} is null or ${table.sessionId} ~ '^cs_[A-Za-z0-9_]{1,252}$'`,
+    ),
+    foreignKey({
+      columns: [table.organizationId],
+      foreignColumns: [organizationTombstones.organizationId],
+      name: 'organization_tombstone_checkouts_tombstone_fk',
+    }),
+    pgPolicy('organization_tombstone_checkouts_tenant_isolation', {
+      using: tenant,
+      withCheck: tenant,
+    }),
+    pgPolicy('organization_tombstone_checkouts_system_select', {
+      for: 'select',
+      using: sql`current_setting('app.system_access', true) = 'on'`,
+    }),
+  ],
+).enableRLS();
+
+/**
  * Where the recovery of missed deletions stands in organization-service's export: the cursor of
- * the last page read, kept until a later page exists. It holds no organization data.
+ * the last page read, kept until a later page exists, and when the current scan started from the
+ * first page. It holds no organization data.
  */
 export const organizationDeletionRecovery = pgTable(
   'organization_deletion_recovery',
   {
     source: text('source').primaryKey(),
     cursor: text('cursor'),
+    scanStartedAt: timestamp('scan_started_at', { withTimezone: true }),
     completedAt: timestamp('completed_at', { withTimezone: true }),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },

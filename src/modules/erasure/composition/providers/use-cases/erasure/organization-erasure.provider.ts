@@ -9,7 +9,7 @@ import { EraseOrganizationSalesRequests } from '../../../../../sales/public/eras
 import { CompleteOrganizationErasure } from '../../../../../tombstones/public/erasure/complete-organization-erasure.js';
 import { ListPendingErasures } from '../../../../../tombstones/public/erasure/list-pending-erasures.js';
 import { PostponeOrganizationErasure } from '../../../../../tombstones/public/erasure/postpone-organization-erasure.js';
-import { RecordErasedStripeCustomer } from '../../../../../tombstones/public/erasure/record-erased-stripe-customer.js';
+import { RecordErasedStripeReferences } from '../../../../../tombstones/public/erasure/record-erased-stripe-references.js';
 import { EraseOrganizationUsage } from '../../../../../usage/public/erasure/erase-organization-usage.js';
 import { EraseDeletedOrganization } from '../../../../application/use-cases/commands/erasure/erase-deleted-organization/erase-deleted-organization.use-case.js';
 import { EraseDeletedOrganizations } from '../../../../application/use-cases/commands/erasure/erase-deleted-organizations/erase-deleted-organizations.use-case.js';
@@ -33,7 +33,7 @@ export const eraseDeletedOrganizationProvider: FactoryProvider<EraseDeletedOrgan
     EraseOrganizationPayments,
     EraseOrganizationUsage,
     EraseOrganizationSalesRequests,
-    RecordErasedStripeCustomer,
+    RecordErasedStripeReferences,
     CompleteOrganizationErasure,
   ],
   useFactory: (
@@ -42,7 +42,7 @@ export const eraseDeletedOrganizationProvider: FactoryProvider<EraseDeletedOrgan
     payments: EraseOrganizationPayments,
     usage: EraseOrganizationUsage,
     sales: EraseOrganizationSalesRequests,
-    customers: RecordErasedStripeCustomer,
+    customers: RecordErasedStripeReferences,
     complete: CompleteOrganizationErasure,
   ): EraseDeletedOrganization => {
     const platform = new DrizzlePlatformRowsErasure(tenant);
@@ -52,8 +52,8 @@ export const eraseDeletedOrganizationProvider: FactoryProvider<EraseDeletedOrgan
           asBilling(organizationId, () => cancel.execute({ organizationId, erasureKey })),
       },
       {
-        recordStripeCustomer: (organizationId, customerId) =>
-          asBilling(organizationId, () => customers.execute({ organizationId, customerId })),
+        recordStripeReferences: (organizationId, references) =>
+          asBilling(organizationId, () => customers.execute({ organizationId, ...references })),
         complete: (organizationId) =>
           asBilling(organizationId, () => complete.execute({ organizationId })),
       },

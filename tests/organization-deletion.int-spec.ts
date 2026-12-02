@@ -1,12 +1,17 @@
 import { execFileSync } from 'node:child_process';
-import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 
-import { InternalTokenSigner, loadConfig, runWithOrganizationContext } from '@cadenway/nest-common';
+import {
+  InternalHttpClient,
+  InternalTokenSigner,
+  loadConfig,
+  runWithOrganizationContext,
+} from '@cadenway/nest-common';
 import type { Ed25519PrivateJwk, Ed25519PublicJwk } from '@cadenway/nest-common';
-import { TenantTransactionRunner } from '@cadenway/nest-common/database';
+import { SystemTransactionRunner, TenantTransactionRunner } from '@cadenway/nest-common/database';
 import type { DatabaseSchema } from '@cadenway/nest-common/database';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { drizzle } from 'drizzle-orm/node-postgres';
@@ -18,15 +23,25 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AppModule, createBillingApplication } from '../src/app.module.js';
 import { appConfigSchema } from '../src/config/app-config.js';
 import { EraseDeletedOrganization } from '../src/modules/erasure/application/use-cases/commands/erasure/erase-deleted-organization/erase-deleted-organization.use-case.js';
+import type { StripeCheckoutSession } from '../src/modules/payments/application/models/checkout/stripe-checkout-session.model.js';
+import type { DeletionStripe } from '../src/modules/payments/application/models/erasure/deletion-stripe.model.js';
+import type { CheckoutProvider } from '../src/modules/payments/application/ports/outbound/providers/checkout/checkout-provider.port.js';
+import type { CheckoutSessionExpirer } from '../src/modules/payments/application/ports/outbound/providers/checkout/checkout-session-expirer.port.js';
+import type { StripeCheckoutSessionReader } from '../src/modules/payments/application/ports/outbound/providers/checkout/stripe-checkout-session-reader.port.js';
 import { CancelDeletedOrganizationSubscription } from '../src/modules/payments/application/use-cases/commands/erasure/cancel-deleted-organization-subscription/cancel-deleted-organization-subscription.use-case.js';
 import { EraseOrganizationPayments } from '../src/modules/payments/application/use-cases/commands/erasure/erase-organization-payments/erase-organization-payments.use-case.js';
 import type { SubscriptionCancellationProvider } from '../src/modules/payments/application/ports/outbound/providers/subscriptions/subscription-cancellation-provider.port.js';
 import { DrizzleOrganizationPaymentsErasure } from '../src/modules/payments/infrastructure/persistence/drizzle/transactions/erasure/drizzle-organization-payments-erasure.transaction.js';
 import { EraseOrganizationSalesRequests } from '../src/modules/sales/application/use-cases/commands/erasure/erase-organization-sales-requests/erase-organization-sales-requests.use-case.js';
 import { CompleteOrganizationErasure } from '../src/modules/tombstones/application/use-cases/commands/erasure/complete-organization-erasure/complete-organization-erasure.use-case.js';
-import { RecordErasedStripeCustomer } from '../src/modules/tombstones/application/use-cases/commands/erasure/record-erased-stripe-customer/record-erased-stripe-customer.use-case.js';
+import { RecordErasedStripeReferences } from '../src/modules/tombstones/application/use-cases/commands/erasure/record-erased-stripe-references/record-erased-stripe-references.use-case.js';
+import { RecoverDeletedOrganizations } from '../src/modules/tombstones/application/use-cases/commands/recovery/recover-deleted-organizations/recover-deleted-organizations.use-case.js';
+import { RecordOrganizationDeletion } from '../src/modules/tombstones/application/use-cases/commands/tombstones/record-organization-deletion/record-organization-deletion.use-case.js';
+import { CheckDeletedStripeCheckout } from '../src/modules/tombstones/application/use-cases/queries/tombstones/check-deleted-stripe-checkout/check-deleted-stripe-checkout.use-case.js';
 import { CheckDeletedStripeCustomer } from '../src/modules/tombstones/application/use-cases/queries/tombstones/check-deleted-stripe-customer/check-deleted-stripe-customer.use-case.js';
 import { CheckOrganizationDeleted } from '../src/modules/tombstones/application/use-cases/queries/tombstones/check-organization-deleted/check-organization-deleted.use-case.js';
+import { createOrganizationDeletedOrganizationsSource } from '../src/modules/tombstones/infrastructure/adapters/organization/organization-deleted-organizations.adapter.js';
+import { DrizzleDeletionRecoveryCursor } from '../src/modules/tombstones/infrastructure/persistence/drizzle/repositories/recovery/drizzle-deletion-recovery-cursor.repository.js';
 import { EraseOrganizationUsage } from '../src/modules/usage/application/use-cases/commands/erasure/erase-organization-usage/erase-organization-usage.use-case.js';
 
 const composeFile = fileURLToPath(new URL('../compose.dev.yaml', import.meta.url));
@@ -39,6 +54,8 @@ const atelierNordId = '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b2f';
 const studioPivotId = '019a5f40-2b6d-7e1a-8c3f-5d7e9a1b3c50';
 /** A Team organization deleted for good, with a Stripe subscription and rows in every module. */
 const teamOrganizationId = '019a5f41-0000-7000-8000-000000000003';
+/** An organization deleted for good while its Checkout session was still open. */
+const checkoutOrganizationId = '019a5f41-0000-7000-8000-000000000005';
 /** An organization that stays. */
 const liveOrganizationId = '019a5f41-0000-7000-8000-000000000004';
 /** Camille Martin (CM), the owner of Atelier Nord. */
@@ -121,6 +138,7 @@ describe('deletion of an organization', () => {
   const billing = keyPair('billing-fixture');
   const exportRequests: { readonly cursor: string | null; readonly claims: unknown }[] = [];
   let organizationService: Server | undefined;
+  let organizationUrl = '';
   let app: NestExpressApplication | undefined;
   let migrator: pg.Pool | undefined;
   let started = false;
@@ -152,6 +170,22 @@ describe('deletion of an organization', () => {
       }
       const cursor = url.searchParams.get('cursor');
       exportRequests.push({ cursor, claims: claimsOf(message) });
+      if (cursor === 'cursor-from-a-rotated-key') {
+        response
+          .writeHead(400, {
+            'content-type': 'application/problem+json',
+            'cache-control': 'private, no-store',
+          })
+          .end(
+            JSON.stringify({
+              type: 'about:blank',
+              title: 'Bad Request',
+              status: 400,
+              code: 'request.invalid',
+            }),
+          );
+        return;
+      }
       const body =
         cursor === null
           ? {
@@ -194,7 +228,8 @@ describe('deletion of an organization', () => {
       'ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS',
       JSON.stringify(organization.publicJwk),
     );
-    vi.stubEnv('ORGANIZATION_SERVICE_URL', `http://127.0.0.1:${String(organizationPort)}`);
+    organizationUrl = `http://127.0.0.1:${String(organizationPort)}`;
+    vi.stubEnv('ORGANIZATION_SERVICE_URL', organizationUrl);
     vi.stubEnv('INTERNAL_TOKEN_PRIVATE_JWK', JSON.stringify(billing.privateJwk));
     vi.stubEnv('BILLING_API_USAGE_METERING_ENABLED', 'true');
     vi.stubEnv('BILLING_AUTOMATION_RUN_METERING_ENABLED', 'true');
@@ -296,13 +331,23 @@ describe('deletion of an organization', () => {
       'idempotency_keys',
       'event_versions',
     ];
+    if (migrator === undefined) throw new Error('PostgreSQL did not start.');
+    // Counted in the organization's tenant scope: some tables admit no system read.
+    const client = await migrator.connect();
     const counts: Record<string, number> = {};
-    for (const table of tables) {
-      const [row] = await asSystem<{ readonly count: number }>(
-        `select count(*)::int as count from ${table} where organization_id = $1`,
-        [organizationId],
-      );
-      counts[table] = row?.count ?? -1;
+    try {
+      await client.query('begin');
+      await client.query("select set_config('app.organization_id', $1, true)", [organizationId]);
+      for (const table of tables) {
+        const result = await client.query<{ readonly count: number }>(
+          `select count(*)::int as count from ${table} where organization_id = $1`,
+          [organizationId],
+        );
+        counts[table] = result.rows[0]?.count ?? -1;
+      }
+      await client.query('commit');
+    } finally {
+      client.release();
     }
     return counts;
   }
@@ -411,7 +456,183 @@ describe('deletion of an organization', () => {
     expect(JSON.stringify(exportRequests[0]?.claims)).not.toContain(studioPivotId);
   });
 
-  it('cancels the Stripe subscription once, then erases every Billing row in resumable batches', async () => {
+  it('starts the scan again from the first page when organization-service refuses the cursor', async () => {
+    const system = service().get<SystemTransactionRunner<DatabaseSchema>>(SystemTransactionRunner);
+    const signer = await InternalTokenSigner.create({
+      issuer: 'billing-service',
+      privateJwk: billing.privateJwk,
+    });
+    const scanStartedAt = new Date(Date.now() - 60_000);
+    await asSystem(
+      `update organization_deletion_recovery
+       set cursor = 'cursor-from-a-rotated-key', scan_started_at = $1`,
+      [scanStartedAt],
+    );
+    const record = service().get(RecordOrganizationDeletion, { strict: false });
+    const recovery = new RecoverDeletedOrganizations(
+      createOrganizationDeletedOrganizationsSource(
+        new InternalHttpClient({
+          service: 'organization-service',
+          baseUrl: organizationUrl,
+          signer,
+        }),
+      ),
+      new DrizzleDeletionRecoveryCursor(system),
+      {
+        execute: (input) =>
+          runWithOrganizationContext(
+            {
+              organizationId: input.organizationId,
+              actor: { type: 'system', id: 'billing-service' },
+              role: null,
+              scopes: [],
+            },
+            () => record.execute(input),
+          ),
+      },
+    );
+    const before = exportRequests.length;
+
+    // Studio Pivot is known already: the restarted scan records nothing twice.
+    await expect(
+      runWithOrganizationContext(
+        {
+          organizationId: null,
+          actor: { type: 'system', id: 'billing-service' },
+          role: null,
+          scopes: [],
+        },
+        () => recovery.execute(),
+      ),
+    ).resolves.toBe(0);
+    expect(exportRequests.slice(before).map((page) => page.cursor)).toEqual([
+      'cursor-from-a-rotated-key',
+      null,
+      'cursor-after-studio-pivot',
+    ]);
+    const [row] = await asSystem<{ readonly cursor: string; readonly scan_started_at: Date }>(
+      'select cursor, scan_started_at from organization_deletion_recovery',
+    );
+    expect(row?.cursor).toBe('cursor-after-studio-pivot');
+    expect(row?.scan_started_at.getTime()).toBeGreaterThan(scanStartedAt.getTime());
+  });
+
+  /** Fake Stripe of a deletion: sessions answer in turn, the last answer repeats. */
+  function fakeStripe(sessions: Readonly<Record<string, readonly StripeCheckoutSession[]>>) {
+    const reads = new Map<string, number>();
+    const cancel = vi
+      .fn<SubscriptionCancellationProvider['cancel']>()
+      .mockResolvedValueOnce('uncertain')
+      .mockResolvedValue('applied');
+    const readStatus = vi
+      .fn<SubscriptionCancellationProvider['readStatus']>()
+      .mockResolvedValue('canceled');
+    const expire = vi.fn<CheckoutSessionExpirer['expire']>((sessionId) =>
+      Promise.resolve(sessionId === 'cs_test_team_paid' ? 'refused' : 'applied'),
+    );
+    const read = vi.fn<StripeCheckoutSessionReader['retrieve']>((sessionId) => {
+      const answers = sessions[sessionId] ?? [];
+      const index = reads.get(sessionId) ?? 0;
+      reads.set(sessionId, index + 1);
+      const answer = answers[Math.min(index, answers.length - 1)];
+      return answer === undefined
+        ? Promise.reject(new Error('unknown session'))
+        : Promise.resolve(answer);
+    });
+    const locate = vi.fn<CheckoutProvider['recover']>(() =>
+      Promise.resolve({ status: 'unknown' as const }),
+    );
+    const ports: DeletionStripe = {
+      subscriptions: { cancel, readStatus },
+      checkouts: { locate, read, expire },
+    };
+    return { cancel, expire, ports };
+  }
+
+  /**
+   * The erasure of one deleted organization with the application's modules and a fake Stripe;
+   * `crash` makes the process stop right after the first Payments batch.
+   */
+  function erasureWith(
+    ports: DeletionStripe,
+    crash = false,
+  ): {
+    readonly erase: EraseDeletedOrganization;
+    readonly payments: EraseOrganizationPayments;
+  } {
+    const tenant = service().get<TenantTransactionRunner<DatabaseSchema>>(TenantTransactionRunner);
+    const check = service().get(CheckOrganizationDeleted, { strict: false });
+    const payments = service().get(EraseOrganizationPayments, { strict: false });
+    const usage = service().get(EraseOrganizationUsage, { strict: false });
+    const sales = service().get(EraseOrganizationSalesRequests, { strict: false });
+    const references = service().get(RecordErasedStripeReferences, { strict: false });
+    const complete = service().get(CompleteOrganizationErasure, { strict: false });
+    const cancellation = new CancelDeletedOrganizationSubscription(
+      new DrizzleOrganizationPaymentsErasure(tenant),
+      ports,
+      { isDeleted: (organizationId) => check.execute({ organizationId }) },
+    );
+    return {
+      payments,
+      erase: new EraseDeletedOrganization(
+        {
+          cancel: (organizationId, erasureKey) =>
+            cancellation.execute({ organizationId, erasureKey }),
+        },
+        {
+          recordStripeReferences: (organizationId, kept) =>
+            references.execute({ organizationId, ...kept }),
+          complete: (organizationId) => complete.execute({ organizationId }),
+        },
+        [
+          {
+            owner: 'payments',
+            erase: async (organizationId) => {
+              const result = await payments.execute({ organizationId });
+              if (crash) throw new Error('The process stopped.');
+              return result;
+            },
+          },
+          { owner: 'usage', erase: (organizationId) => usage.execute({ organizationId }) },
+          { owner: 'sales', erase: (organizationId) => sales.execute({ organizationId }) },
+        ],
+      ),
+    };
+  }
+
+  function asBillingIn<T>(organizationId: string, work: () => Promise<T>): Promise<T> {
+    return runWithOrganizationContext(
+      { organizationId, actor: { type: 'system', id: 'billing-service' }, role: null, scopes: [] },
+      work,
+    );
+  }
+
+  /** A Checkout reservation sent to Stripe, resolved or not. */
+  function checkoutAttempt(
+    organizationId: string,
+    providerKey: string,
+    sessionId: string,
+    resolved: boolean,
+  ): readonly [string, readonly unknown[]] {
+    return [
+      `insert into stripe_checkout_attempts
+         (organization_id, actor_id, key_digest, plan, provider_key, provider_started_at,
+          provider_session_id, price_id, quantity, success_url, cancel_url, resolved_at)
+       values ($1, $2, $3, 'team', $4, now(), $5, 'price_team_fixture', 3,
+               'https://app.example.test/ok', 'https://app.example.test/cancel',
+               case when $6 then now() end)`,
+      [
+        organizationId,
+        camilleMartinId,
+        createHash('sha256').update(providerKey).digest('hex'),
+        providerKey,
+        sessionId,
+        resolved,
+      ],
+    ];
+  }
+
+  it('ends every Stripe subscription, a Checkout completed meanwhile included, then erases every row in resumable batches', async () => {
     const generation = '019a5f41-0000-7000-8000-0000000000aa';
     const monthStart = new Date(
       Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1),
@@ -435,9 +656,11 @@ describe('deletion of an organization', () => {
         [teamOrganizationId],
       ],
       ...receipts,
+      checkoutAttempt(teamOrganizationId, 'checkout_team_old', 'cs_test_team_old', true),
+      checkoutAttempt(teamOrganizationId, 'checkout_team_paid', 'cs_test_team_paid', false),
       ['insert into usage_organizations (organization_id) values ($1)', [teamOrganizationId]],
       [
-        `insert into usage_generations (organization_id, id) values ($1, $2)`,
+        'insert into usage_generations (organization_id, id) values ($1, $2)',
         [teamOrganizationId, generation],
       ],
       [
@@ -457,91 +680,130 @@ describe('deletion of an organization', () => {
     publish('evt.organization.deleted.v1', deleted);
     await expect.poll(() => tombstone(teamOrganizationId), { timeout: 15_000 }).toBeDefined();
 
-    // Stripe, faked: the first cancellation times out, the next one ends the subscription.
-    const cancel = vi
-      .fn<SubscriptionCancellationProvider['cancel']>()
-      .mockResolvedValueOnce('uncertain')
-      .mockResolvedValue('applied');
-    const readStatus = vi
-      .fn<SubscriptionCancellationProvider['readStatus']>()
-      .mockResolvedValue('canceled');
-    const tenant = service().get<TenantTransactionRunner<DatabaseSchema>>(TenantTransactionRunner);
-    const check = service().get(CheckOrganizationDeleted, { strict: false });
-    const isDeleted = (organizationId: string): Promise<boolean> =>
-      check.execute({ organizationId });
-    const payments = service().get(EraseOrganizationPayments, { strict: false });
-    const usage = service().get(EraseOrganizationUsage, { strict: false });
-    const sales = service().get(EraseOrganizationSalesRequests, { strict: false });
-    const customers = service().get(RecordErasedStripeCustomer, { strict: false });
-    const complete = service().get(CompleteOrganizationErasure, { strict: false });
-    const cancellation = new CancelDeletedOrganizationSubscription(
-      new DrizzleOrganizationPaymentsErasure(tenant),
-      { cancel, readStatus },
-      { isDeleted },
-    );
-    const erase = new EraseDeletedOrganization(
-      {
-        cancel: (organizationId, erasureKey) =>
-          cancellation.execute({ organizationId, erasureKey }),
-      },
-      {
-        recordStripeCustomer: (organizationId, customerId) =>
-          customers.execute({ organizationId, customerId }),
-        complete: (organizationId) => complete.execute({ organizationId }),
-      },
-      [
-        { owner: 'payments', erase: (organizationId) => payments.execute({ organizationId }) },
-        { owner: 'usage', erase: (organizationId) => usage.execute({ organizationId }) },
-        { owner: 'sales', erase: (organizationId) => sales.execute({ organizationId }) },
-      ],
-    );
-    const asBilling = <T>(work: () => Promise<T>): Promise<T> =>
-      runWithOrganizationContext(
+    // Stripe, faked: the open Checkout completed while the deletion ran, so expiring it is
+    // refused and its new subscription must end too; the first cancellation times out.
+    const { cancel, expire, ports } = fakeStripe({
+      cs_test_team_paid: [
+        { status: 'pending' },
         {
-          organizationId: teamOrganizationId,
-          actor: { type: 'system', id: 'billing-service' },
-          role: null,
-          scopes: [],
+          status: 'complete',
+          sessionId: 'cs_test_team_paid',
+          providerKey: 'checkout_team_paid',
+          liveMode: false,
+          customerId: 'cus_team_fixture',
+          subscriptionId: 'sub_team_checkout',
+          priceId: 'price_team_fixture',
+          quantity: 3,
         },
-        work,
-      );
+      ],
+    });
+    const { erase } = erasureWith(ports);
+    const crashing = erasureWith(ports, true).erase;
     const input = { organizationId: teamOrganizationId, erasureKey: String(deleted.id) };
+    const key = `billing_deletion_${String(deleted.id)}`;
 
     // An uncertain cancellation erases nothing.
-    await expect(asBilling(() => erase.execute(input))).resolves.toBe('deferred');
+    await expect(asBillingIn(teamOrganizationId, () => erase.execute(input))).resolves.toBe(
+      'deferred',
+    );
+    expect(expire).toHaveBeenCalledWith('cs_test_team_paid', `${key}:cs_test_team_paid:expire`);
     expect((await rowsOf(teamOrganizationId)).stripe_bindings).toBe(1);
+    expect((await rowsOf(teamOrganizationId)).stripe_checkout_attempts).toBe(2);
     expect((await rowsOf(teamOrganizationId)).stripe_reconciliation_receipts).toBe(620);
 
-    // One batch, then an interruption: 500 receipts go, the binding they reference stays.
-    await expect(
-      asBilling(() => payments.execute({ organizationId: teamOrganizationId })),
-    ).resolves.toBe('more');
+    // The retry resends the same requests and ends both subscriptions; the process then stops
+    // after one batch: 500 receipts go, the binding they reference stays.
+    await expect(asBillingIn(teamOrganizationId, () => crashing.execute(input))).rejects.toThrow();
     expect((await rowsOf(teamOrganizationId)).stripe_reconciliation_receipts).toBe(120);
     expect((await rowsOf(teamOrganizationId)).stripe_bindings).toBe(1);
 
-    // The retry resends the same request and completes the erasure.
-    await expect(asBilling(() => erase.execute(input))).resolves.toBe('erased');
-    expect(cancel).toHaveBeenCalledTimes(2);
-    for (const [call] of cancel.mock.calls) {
-      expect(call).toMatchObject({
-        subscriptionId: 'sub_team_fixture',
-        providerKey: `billing_deletion_${String(deleted.id)}`,
-      });
-    }
+    // The next attempt resumes: the bound subscription is read ended again, the rest is erased.
+    await expect(asBillingIn(teamOrganizationId, () => erase.execute(input))).resolves.toBe(
+      'erased',
+    );
+    expect(cancel.mock.calls.map(([call]) => [call.subscriptionId, call.providerKey])).toEqual([
+      ['sub_team_fixture', `${key}:sub_team_fixture`],
+      ['sub_team_checkout', `${key}:sub_team_checkout`],
+      ['sub_team_fixture', `${key}:sub_team_fixture`],
+      ['sub_team_checkout', `${key}:sub_team_checkout`],
+      ['sub_team_fixture', `${key}:sub_team_fixture`],
+    ]);
     const rows = await rowsOf(teamOrganizationId);
     expect(Object.entries(rows).filter(([, count]) => count !== 0)).toEqual([]);
     expect(await tombstone(teamOrganizationId)).toMatchObject({
       stripe_customer_id: 'cus_team_fixture',
       erased: true,
     });
+    expect(
+      await asSystem(
+        `select provider_key, session_id from organization_tombstone_checkouts
+         where organization_id = $1 order by provider_key`,
+        [teamOrganizationId],
+      ),
+    ).toEqual([
+      { provider_key: 'checkout_team_old', session_id: 'cs_test_team_old' },
+      { provider_key: 'checkout_team_paid', session_id: 'cs_test_team_paid' },
+    ]);
 
-    // Idempotent: nothing left to cancel or erase, and Stripe is not called again.
-    await expect(asBilling(() => erase.execute(input))).resolves.toBe('erased');
-    expect(cancel).toHaveBeenCalledTimes(2);
+    // Idempotent: nothing left to end or erase, and Stripe is not called again.
+    await expect(asBillingIn(teamOrganizationId, () => erase.execute(input))).resolves.toBe(
+      'erased',
+    );
+    expect(cancel).toHaveBeenCalledTimes(5);
 
-    // A later Stripe delivery for that customer is recognised as one of a deleted organization.
-    const customers2 = service().get(CheckDeletedStripeCustomer, { strict: false });
-    await expect(customers2.execute({ customerId: 'cus_team_fixture' })).resolves.toBe(true);
-    await expect(customers2.execute({ customerId: 'cus_unknown_fixture' })).resolves.toBe(false);
+    // Later Stripe deliveries for that customer are recognised as those of a deleted organization.
+    const customers = service().get(CheckDeletedStripeCustomer, { strict: false });
+    await expect(customers.execute({ customerId: 'cus_team_fixture' })).resolves.toBe(true);
+    await expect(customers.execute({ customerId: 'cus_unknown_fixture' })).resolves.toBe(false);
+  }, 120_000);
+
+  it('expires the open Checkout of a deleted organization and acknowledges its late deliveries', async () => {
+    await asTenant(checkoutOrganizationId, [
+      checkoutAttempt(
+        checkoutOrganizationId,
+        'checkout_open_fixture',
+        'cs_test_open_fixture',
+        false,
+      ),
+    ]);
+    const deleted = organizationDeleted(checkoutOrganizationId);
+    publish('evt.organization.deleted.v1', deleted);
+    await expect.poll(() => tombstone(checkoutOrganizationId), { timeout: 15_000 }).toBeDefined();
+
+    const { cancel, expire, ports } = fakeStripe({
+      cs_test_open_fixture: [
+        { status: 'pending' },
+        {
+          status: 'expired',
+          sessionId: 'cs_test_open_fixture',
+          providerKey: 'checkout_open_fixture',
+          liveMode: false,
+        },
+      ],
+    });
+    const { erase } = erasureWith(ports);
+    await expect(
+      asBillingIn(checkoutOrganizationId, () =>
+        erase.execute({ organizationId: checkoutOrganizationId, erasureKey: String(deleted.id) }),
+      ),
+    ).resolves.toBe('erased');
+    expect(expire).toHaveBeenCalledExactlyOnceWith(
+      'cs_test_open_fixture',
+      `billing_deletion_${String(deleted.id)}:cs_test_open_fixture:expire`,
+    );
+    expect(cancel).not.toHaveBeenCalled();
+    expect((await rowsOf(checkoutOrganizationId)).stripe_checkout_attempts).toBe(0);
+
+    // The `checkout.session.expired` the expiry causes arrives after the erasure: acknowledged.
+    const checkouts = service().get(CheckDeletedStripeCheckout, { strict: false });
+    await expect(
+      checkouts.execute({ providerKey: 'checkout_open_fixture', sessionId: null }),
+    ).resolves.toBe(true);
+    await expect(
+      checkouts.execute({ providerKey: null, sessionId: 'cs_test_open_fixture' }),
+    ).resolves.toBe(true);
+    await expect(
+      checkouts.execute({ providerKey: 'checkout_unknown_fixture', sessionId: 'cs_test_unknown' }),
+    ).resolves.toBe(false);
   }, 120_000);
 });

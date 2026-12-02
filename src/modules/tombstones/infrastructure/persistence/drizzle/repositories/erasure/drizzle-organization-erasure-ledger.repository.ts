@@ -53,14 +53,36 @@ export class DrizzleOrganizationErasureLedger implements OrganizationErasureLedg
     );
   }
 
-  /** Keeps the first customer recorded; a repeated call changes nothing. */
-  public recordStripeCustomer(organizationId: string, customerId: string): Promise<void> {
+  /**
+   * Keeps the first customer recorded and every Checkout, adding a session learned later; a
+   * repeated call changes nothing.
+   */
+  public recordStripeReferences(
+    organizationId: string,
+    references: Parameters<OrganizationErasureLedger['recordStripeReferences']>[1],
+  ): Promise<void> {
     return this.tenant.run(async (scope) => {
+      if (references.customerId !== null) {
+        await scope.client.query(
+          `update organization_tombstones
+           set stripe_customer_id = coalesce(stripe_customer_id, $2), updated_at = clock_timestamp()
+           where organization_id = $1`,
+          [organizationId, references.customerId],
+        );
+      }
+      if (references.checkouts.length === 0) return;
       await scope.client.query(
-        `update organization_tombstones
-         set stripe_customer_id = coalesce(stripe_customer_id, $2), updated_at = clock_timestamp()
-         where organization_id = $1`,
-        [organizationId, customerId],
+        `insert into organization_tombstone_checkouts (organization_id, provider_key, session_id)
+         select $1, checkout.provider_key, checkout.session_id
+         from unnest($2::text[], $3::text[]) as checkout(provider_key, session_id)
+         on conflict (provider_key) do update
+         set session_id = coalesce(organization_tombstone_checkouts.session_id, excluded.session_id)
+         where organization_tombstone_checkouts.organization_id = excluded.organization_id`,
+        [
+          organizationId,
+          references.checkouts.map((checkout) => checkout.providerKey),
+          references.checkouts.map((checkout) => checkout.sessionId),
+        ],
       );
     });
   }

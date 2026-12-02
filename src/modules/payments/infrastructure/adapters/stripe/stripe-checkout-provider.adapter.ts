@@ -7,6 +7,7 @@ import type { CheckoutRecoveryEvidence } from '../../../application/models/check
 import type { CheckoutRecoveryTarget } from '../../../application/models/checkout/checkout-recovery-target.model.js';
 import type { StripeCheckoutSession } from '../../../application/models/checkout/stripe-checkout-session.model.js';
 import type { CheckoutProvider } from '../../../application/ports/outbound/providers/checkout/checkout-provider.port.js';
+import type { CheckoutSessionExpirer } from '../../../application/ports/outbound/providers/checkout/checkout-session-expirer.port.js';
 import type { StripeCheckoutSessionReader } from '../../../application/ports/outbound/providers/checkout/stripe-checkout-session-reader.port.js';
 
 const requestTimeoutMs = 5_000;
@@ -198,6 +199,37 @@ export function createStripeCheckoutSessionReader(
         throw unavailable();
       }
       return mapSession(decodeSession(response, id, liveMode));
+    },
+  };
+}
+
+/**
+ * Expires open Checkout sessions of a deleted organization with the same client policies: no
+ * automatic retry, a five-second timeout and a caller-supplied idempotency key. A Stripe 4xx other
+ * than an idempotency conflict or a rate limit is a definite refusal, such as a session that
+ * already completed or expired.
+ */
+export function createStripeCheckoutSessionExpirer(apiKey: string): CheckoutSessionExpirer {
+  const stripe = checkoutClient(apiKey);
+  return {
+    async expire(id, idempotencyKey) {
+      assertNoActiveTransaction();
+      if (!sessionId.safeParse(id).success || !/^[!-~]{1,255}$/u.test(idempotencyKey)) {
+        return 'refused';
+      }
+      try {
+        await stripe.expire(id, {}, { idempotencyKey });
+        return 'applied';
+      } catch (error: unknown) {
+        const status = error instanceof Stripe.errors.StripeError ? error.statusCode : undefined;
+        return status !== undefined &&
+          status >= 400 &&
+          status < 500 &&
+          status !== 409 &&
+          status !== 429
+          ? 'refused'
+          : 'uncertain';
+      }
     },
   };
 }

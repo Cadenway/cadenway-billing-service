@@ -7,6 +7,7 @@ import {
 import type { FactoryProvider } from '@nestjs/common';
 
 import type { AppConfig } from '../../../../../../config/app-config.js';
+import { CheckDeletedStripeCheckout } from '../../../../../tombstones/public/tombstones/check-deleted-stripe-checkout.js';
 import { CheckDeletedStripeCustomer } from '../../../../../tombstones/public/tombstones/check-deleted-stripe-customer.js';
 import { CheckOrganizationDeleted } from '../../../../../tombstones/public/tombstones/check-organization-deleted.js';
 import { ReconcileStripeCheckout } from '../../../../application/use-cases/commands/checkout/reconcile-stripe-checkout/reconcile-stripe-checkout.use-case.js';
@@ -29,6 +30,7 @@ export const admitStripeWebhookProvider: FactoryProvider<AdmitStripeWebhook> = {
     ReconcileStripeCheckout,
     CheckOrganizationDeleted,
     CheckDeletedStripeCustomer,
+    CheckDeletedStripeCheckout,
   ],
   useFactory: (
     config: AppConfig,
@@ -38,6 +40,7 @@ export const admitStripeWebhookProvider: FactoryProvider<AdmitStripeWebhook> = {
     checkout: ReconcileStripeCheckout | null,
     deleted: CheckOrganizationDeleted,
     deletedCustomer: CheckDeletedStripeCustomer,
+    deletedCheckout: CheckDeletedStripeCheckout,
   ) => {
     const secrets = config.BILLING_STRIPE_WEBHOOK_SECRETS;
     const inbox = new DrizzleStripeWebhookInboxWrites(tenant);
@@ -63,6 +66,8 @@ export const admitStripeWebhookProvider: FactoryProvider<AdmitStripeWebhook> = {
           runStripeBillingScope(organizationId, () => deleted.execute({ organizationId })),
         isStripeCustomerDeleted: (customerId) =>
           runStripeBillingScope(null, () => deletedCustomer.execute({ customerId })),
+        isCheckoutDeleted: (checkout) =>
+          runStripeBillingScope(null, () => deletedCheckout.execute(checkout)),
       },
     );
   },
