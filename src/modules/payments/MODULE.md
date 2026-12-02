@@ -6,14 +6,16 @@ Authenticates Stripe payment deliveries. Stripe owns hosted checkout and card da
 
 ## Public entry points
 
-| Entry point                                         | Consumers        |
-| --------------------------------------------------- | ---------------- |
-| `payments.module`                                   | `usage`, `sales` |
-| `public/subscriptions/get-billing-entitlement`      | `usage`          |
-| `public/subscriptions/read-subscription-details`    | `usage`          |
-| `public/subscriptions/schedule-billing-plan-change` | `usage`          |
-| `public/subscriptions/get-subscription-summary`     | `sales`          |
-| `public/subscriptions/migrate-free-entitlement`     | `usage`          |
+| Entry point                                               | Consumers                   |
+| --------------------------------------------------------- | --------------------------- |
+| `payments.module`                                         | `usage`, `sales`, `erasure` |
+| `public/subscriptions/get-billing-entitlement`            | `usage`                     |
+| `public/subscriptions/read-subscription-details`          | `usage`                     |
+| `public/subscriptions/schedule-billing-plan-change`       | `usage`                     |
+| `public/subscriptions/get-subscription-summary`           | `sales`                     |
+| `public/subscriptions/migrate-free-entitlement`           | `usage`                     |
+| `public/erasure/cancel-deleted-organization-subscription` | `erasure`                   |
+| `public/erasure/erase-organization-payments`              | `erasure`                   |
 
 ## Owned tables
 
@@ -132,9 +134,40 @@ previous binary ignores both tables.
 
 ## Events consumed
 
-None.
+None. The Tombstones module consumes `organization.deleted.v1`; Payments checks its tombstones.
 
 ## Invariants
+
+- Deletion of an organization: `CancelDeletedOrganizationSubscription` first ends every Checkout
+  reservation sent to Stripe and not resolved: it finds its session when the id was never
+  committed; only Stripe's complete answer that no session exists in the reservation's creation
+  window, once its absolute expiry plus five minutes has passed, closes it, and any error,
+  timeout, malformed, ambiguous or partial answer defers the deletion and erases nothing. It
+  expires an open session (`checkout.sessions.expire`) and reads it again, so a session that
+  completed meanwhile yields its subscription. It then cancels at once the bound subscription and
+  every such Checkout subscription (`prorate: false`, `invoice_now: false`: no proration credit,
+  no refund, no final invoice), keeps the customers and their invoices at Stripe, and completes
+  only once Stripe reads show every session ended and every subscription `canceled` (or
+  `incomplete_expired`). It waits while a reservation is unresolved, and the tombstone, checked in
+  the reservation transaction, refuses every new owner or system reservation, so it is serialized
+  with the subscription mutations. Its idempotency keys derive from
+  `billing_deletion_<erasure key>`, the erasure key being the id of `organization.deleted.v1` (or
+  an id generated for a recovered deletion): `:<subscription>:cancel-now` and
+  `:<session>:expire`. A retry inside Stripe's window replays them, a later one is refused for an
+  ended session or subscription and the read decides. It reports the customer and every Checkout
+  of the organization, which the tombstone keeps before the erasure.
+  `EraseOrganizationPayments` then deletes, 500 rows per table and transaction under the
+  entitlement lock, the Checkout receipts and reservations, the webhook inbox, the reconciliation
+  receipts, the idempotency records, then the binding, the record and the snapshot.
+- A deleted organization reads no entitlement (`GetBillingEntitlement` rejects, so the
+  entitlement, usage and quota status routes answer `503 billing.unavailable`), migrates no Free
+  limits, reserves no mutation, claims or dispatches no Checkout (the tombstone is checked in the
+  claim and in the transaction that commits each request before it is sent to Stripe) and admits
+  no inbox delivery (checked in the inbox write transaction). Each check holds the shared deletion
+  lock that the erasure takes exclusively before reading the reservations and the binding. A Stripe delivery for it, through its binding, its Checkout
+  reservation, the inbox or, once its rows are erased, the customer or the Checkout (client
+  reference or session) kept on its tombstone, is acknowledged (204 or settled) and ignored;
+  Checkout settlement settles nothing for it.
 
 - The original UTF-8 request bytes are bounded by the service JSON body limit.
 - The signature header contains one recent timestamp and a valid Stripe `v1` signature for an

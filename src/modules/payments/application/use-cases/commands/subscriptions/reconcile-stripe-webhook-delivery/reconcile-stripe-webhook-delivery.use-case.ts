@@ -1,10 +1,14 @@
 import type { StripeWebhookDelivery } from '../../../../models/webhooks/stripe-webhook-delivery.model.js';
+import type { DeletedOrganizationReader } from '../../../../ports/outbound/billing/tombstones/deleted-organization-reader.port.js';
 import type { StripeBindingReader } from '../../../../ports/outbound/persistence/subscriptions/stripe-binding-reader.port.js';
 import type { StripeWebhookBindingReader } from '../../../../ports/outbound/persistence/subscriptions/stripe-webhook-binding-reader.port.js';
 import type { ReconcileStripeSubscription } from '../reconcile-stripe-subscription/reconcile-stripe-subscription.use-case.js';
 import type { ReconcileStripeCheckout } from '../../checkout/reconcile-stripe-checkout/reconcile-stripe-checkout.use-case.js';
 
-/** Reuses canonical settlement for a durable inbox delivery. */
+/**
+ * Reuses canonical settlement for a durable inbox delivery. A delivery of an organization deleted
+ * for good is settled without any change: Billing acknowledges and ignores it.
+ */
 export class ReconcileStripeWebhookDelivery {
   // #region Constructor
   /** Binds the global lookup, tenant binding proof and settlement operations. */
@@ -13,12 +17,14 @@ export class ReconcileStripeWebhookDelivery {
     private readonly readTenantBinding: StripeBindingReader['read'],
     private readonly settleSubscription: ReconcileStripeSubscription['execute'],
     private readonly settleCheckout: ReconcileStripeCheckout['execute'],
+    private readonly tombstones: Pick<DeletedOrganizationReader, 'isDeleted'> | null = null,
   ) {}
   // #endregion
 
   // #region Methods
   /** Rechecks ownership on this attempt and preserves the admitted tenant. */
   public async execute(delivery: StripeWebhookDelivery): Promise<'settled' | 'retry'> {
+    if ((await this.tombstones?.isDeleted(delivery.organizationId)) === true) return 'settled';
     if (delivery.kind === 'checkout') {
       const settlement = await this.settleCheckout({
         eventId: delivery.eventId,

@@ -9,6 +9,7 @@ import type { FactoryProvider } from '@nestjs/common';
 
 import type { AppConfig } from '../../../../../../config/app-config.js';
 import { GetFreePlan } from '../../../../../plans/public/limits/get-free-plan.js';
+import { CheckOrganizationDeleted } from '../../../../../tombstones/public/tombstones/check-organization-deleted.js';
 import type { ActiveSeatReader } from '../../../../application/ports/outbound/providers/subscriptions/active-seat-reader.port.js';
 import type { SubscriptionMutationUnitOfWork } from '../../../../application/ports/outbound/transactions/subscriptions/subscription-mutation-unit-of-work.port.js';
 import { SubscriptionMutationRunner } from '../../../../application/services/subscriptions/subscription-mutation-runner.service.js';
@@ -28,13 +29,21 @@ import { SUBSCRIPTION_RECORD_BACKFILL } from '../../../tokens/subscriptions/subs
 export const subscriptionMutationStoreProvider: FactoryProvider<SubscriptionMutationUnitOfWork | null> =
   {
     provide: SUBSCRIPTION_MUTATION_STORE,
-    inject: [CONFIG, TenantTransactionRunner, SystemTransactionRunner, GetFreePlan, OutboxWriter],
+    inject: [
+      CONFIG,
+      TenantTransactionRunner,
+      SystemTransactionRunner,
+      GetFreePlan,
+      OutboxWriter,
+      CheckOrganizationDeleted,
+    ],
     useFactory: (
       config: AppConfig,
       tenant: TenantTransactionRunner<DatabaseSchema>,
       system: SystemTransactionRunner<DatabaseSchema>,
       plans: GetFreePlan,
       writer: OutboxWriter,
+      deleted: CheckOrganizationDeleted,
     ): SubscriptionMutationUnitOfWork | null => {
       if (!config.BILLING_STRIPE_SETTLEMENT_ENABLED) return null;
       const free = plans.execute();
@@ -57,6 +66,7 @@ export const subscriptionMutationStoreProvider: FactoryProvider<SubscriptionMuta
         ),
         new SubscriptionRecordOutbox(writer),
         decreases ? undefined : Math.max(...free.accepted.map((allowance) => allowance.seats)),
+        { isDeleted: (organizationId) => deleted.execute({ organizationId }) },
       );
     },
   };

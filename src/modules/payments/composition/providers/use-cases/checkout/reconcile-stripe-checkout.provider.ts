@@ -9,6 +9,8 @@ import type { FactoryProvider } from '@nestjs/common';
 
 import type { AppConfig } from '../../../../../../config/app-config.js';
 import { GetFreePlan } from '../../../../../plans/public/limits/get-free-plan.js';
+import { CheckDeletedStripeCheckout } from '../../../../../tombstones/public/tombstones/check-deleted-stripe-checkout.js';
+import { CheckOrganizationDeleted } from '../../../../../tombstones/public/tombstones/check-organization-deleted.js';
 import { ReconcileSeatCoverage } from '../../../../application/use-cases/commands/subscriptions/reconcile-seat-coverage/reconcile-seat-coverage.use-case.js';
 import { ReconcileStripeCheckout } from '../../../../application/use-cases/commands/checkout/reconcile-stripe-checkout/reconcile-stripe-checkout.use-case.js';
 import { createStripeCheckoutSessionReader } from '../../../../infrastructure/adapters/stripe/stripe-checkout-provider.adapter.js';
@@ -29,6 +31,8 @@ export const reconcileStripeCheckoutProvider: FactoryProvider<ReconcileStripeChe
     GetFreePlan,
     OutboxWriter,
     ReconcileSeatCoverage,
+    CheckOrganizationDeleted,
+    CheckDeletedStripeCheckout,
   ],
   useFactory: (
     config: AppConfig,
@@ -37,6 +41,8 @@ export const reconcileStripeCheckoutProvider: FactoryProvider<ReconcileStripeChe
     plans: GetFreePlan,
     writer: OutboxWriter,
     coverage: ReconcileSeatCoverage | null,
+    deleted: CheckOrganizationDeleted,
+    deletedCheckout: CheckDeletedStripeCheckout,
   ): ReconcileStripeCheckout | null => {
     if (!config.BILLING_STRIPE_SETTLEMENT_ENABLED) return null;
     const { BILLING_STRIPE_API_KEY: key, BILLING_STRIPE_TEAM_PRICE_IDS: prices } = config;
@@ -99,6 +105,19 @@ export const reconcileStripeCheckoutProvider: FactoryProvider<ReconcileStripeChe
               },
               () => coverage.execute({ organizationId }),
             ),
+      {
+        isDeleted: (organizationId) =>
+          runWithOrganizationContext(
+            {
+              organizationId,
+              actor: { type: 'system', id: 'billing-service' },
+              role: null,
+              scopes: [],
+            },
+            () => deleted.execute({ organizationId }),
+          ),
+        isCheckoutDeleted: (checkout) => deletedCheckout.execute(checkout),
+      },
     );
   },
 };

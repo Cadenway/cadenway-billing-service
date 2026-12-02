@@ -5,6 +5,8 @@ import type { CheckoutProviderRequest } from '../../../application/models/checko
 import type { CheckoutRecoveryTarget } from '../../../application/models/checkout/checkout-recovery-target.model.js';
 import {
   createStripeCheckoutProvider,
+  createStripeCheckoutSessionExpirer,
+  createStripeCheckoutSessionFinder,
   createStripeCheckoutSessionReader,
 } from './stripe-checkout-provider.adapter.js';
 
@@ -12,6 +14,7 @@ const sdk = vi.hoisted(() => ({
   beforeRequest: vi.fn<() => void>(),
   configure: vi.fn<(options: unknown) => void>(),
   create: vi.fn<(input: unknown, options: unknown) => Promise<unknown>>(),
+  expire: vi.fn<(id: string, input: unknown, options: unknown) => Promise<unknown>>(),
   fetch: vi.fn<typeof fetch>(),
   list: vi.fn<(input: unknown, options: unknown) => Promise<unknown>>(),
   retrieve: vi.fn<(id: string, input: unknown, options?: unknown) => Promise<unknown>>(),
@@ -25,7 +28,14 @@ vi.mock('stripe', async (importOriginal) => {
     sdk.configure(options);
     if (sdk.useRealSdk) return new StripeSdk(apiKey, options);
     return {
-      checkout: { sessions: { create: sdk.create, list: sdk.list, retrieve: sdk.retrieve } },
+      checkout: {
+        sessions: {
+          create: sdk.create,
+          expire: sdk.expire,
+          list: sdk.list,
+          retrieve: sdk.retrieve,
+        },
+      },
     };
   }
 
@@ -533,5 +543,105 @@ describe('Stripe canonical Checkout session retrieval', () => {
     sdk.retrieve.mockResolvedValueOnce({ ...paid, ...response });
     const reader = createStripeCheckoutSessionReader(credential, false);
     await expect(reader.retrieve(opened.id)).rejects.toThrow(unavailable);
+  });
+});
+
+describe('Stripe Checkout session expirer', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sdk.useRealSdk = false;
+  });
+
+  it('expires an open session of a deleted organization under the key of the deletion', async () => {
+    sdk.expire.mockResolvedValue({ ...opened, status: 'expired' });
+    await expect(
+      createStripeCheckoutSessionExpirer('fixture-credential-placeholder').expire(
+        'cs_test_fixture',
+        'billing_deletion_key:cs_test_fixture:expire',
+      ),
+    ).resolves.toBe('applied');
+    expect(sdk.expire).toHaveBeenCalledExactlyOnceWith(
+      'cs_test_fixture',
+      {},
+      { idempotencyKey: 'billing_deletion_key:cs_test_fixture:expire' },
+    );
+  });
+
+  it('separates the refusal of a session already ended from an uncertain outcome', async () => {
+    const { default: StripeSdk } = await vi.importActual<{ default: typeof Stripe }>('stripe');
+    const expirer = createStripeCheckoutSessionExpirer('fixture-credential-placeholder');
+    sdk.expire.mockRejectedValueOnce(
+      StripeSdk.errors.StripeError.generate({ type: 'invalid_request_error', message: 'complete' }),
+    );
+    // The generated error carries no status; a client status marks the refusal.
+    sdk.expire.mockRejectedValueOnce(
+      Object.assign(
+        StripeSdk.errors.StripeError.generate({
+          type: 'invalid_request_error',
+          message: 'complete',
+        }),
+        { statusCode: 400 },
+      ),
+    );
+    await expect(expirer.expire('cs_test_fixture', 'key')).resolves.toBe('uncertain');
+    await expect(expirer.expire('cs_test_fixture', 'key')).resolves.toBe('refused');
+    await expect(expirer.expire('not-a-session', 'key')).resolves.toBe('refused');
+  });
+});
+
+describe('Stripe Checkout session finder', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sdk.useRealSdk = false;
+  });
+
+  const unrelated = {
+    ...opened,
+    id: 'cs_test_other',
+    client_reference_id: 'checkout_other',
+    metadata: { cadenway_checkout_key: 'checkout_other' },
+  };
+
+  it('reports a session absent only after reading the whole creation window', async () => {
+    sdk.list
+      .mockResolvedValueOnce({ object: 'list', has_more: true, data: [unrelated] })
+      .mockResolvedValueOnce({ object: 'list', has_more: false, data: [] });
+    await expect(
+      createStripeCheckoutSessionFinder('fixture-credential-placeholder', false).find({
+        ...target,
+        sessionId: null,
+      }),
+    ).resolves.toEqual({ status: 'absent' });
+    expect(sdk.list).toHaveBeenCalledTimes(2);
+  });
+
+  it('finds the session carrying the reservation reference', async () => {
+    sdk.list.mockResolvedValueOnce({ object: 'list', has_more: false, data: [unrelated, opened] });
+    await expect(
+      createStripeCheckoutSessionFinder('fixture-credential-placeholder', false).find({
+        ...target,
+        sessionId: null,
+      }),
+    ).resolves.toEqual({ status: 'found', sessionId: opened.id });
+  });
+
+  it('answers unknown for a provider error, a malformed page or an ambiguous answer', async () => {
+    const finder = createStripeCheckoutSessionFinder('fixture-credential-placeholder', false);
+    sdk.list.mockRejectedValueOnce(new Error('connection reset'));
+    await expect(finder.find({ ...target, sessionId: null })).resolves.toEqual({
+      status: 'unknown',
+    });
+    sdk.list.mockResolvedValueOnce({ object: 'list', has_more: false, data: [{ id: 'bad' }] });
+    await expect(finder.find({ ...target, sessionId: null })).resolves.toEqual({
+      status: 'unknown',
+    });
+    sdk.list.mockResolvedValueOnce({
+      object: 'list',
+      has_more: false,
+      data: [opened, { ...opened, id: 'cs_test_twin' }],
+    });
+    await expect(finder.find({ ...target, sessionId: null })).resolves.toEqual({
+      status: 'unknown',
+    });
   });
 });

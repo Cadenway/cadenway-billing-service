@@ -162,6 +162,20 @@
       "when": 1796181350253,
       "tag": "0022_monthly_quota_thresholds",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796198098460,
+      "tag": "0023_organization_tombstones",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796200303978,
+      "tag": "0024_organization_deletion_checkouts",
+      "breakpoints": true
     }
   ]
 }

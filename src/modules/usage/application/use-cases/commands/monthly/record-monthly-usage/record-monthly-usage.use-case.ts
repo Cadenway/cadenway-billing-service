@@ -6,6 +6,7 @@ import {
   usagePeriodOf,
 } from '../../../../../domain/policies/monthly/usage-period.policy.js';
 import type { MonthlyAllowanceReader } from '../../../../ports/outbound/billing/plans/monthly-allowance-reader.port.js';
+import type { DeletedOrganizationReader } from '../../../../ports/outbound/billing/tombstones/deleted-organization-reader.port.js';
 import type { MonthlyUsageUnitOfWork } from '../../../../ports/outbound/transactions/monthly/monthly-usage-unit-of-work.port.js';
 import type { RecordMonthlyUsageInput } from './record-monthly-usage.input.js';
 
@@ -20,15 +21,21 @@ import type { RecordMonthlyUsageInput } from './record-monthly-usage.input.js';
  * from below 80 percent of a `limited` allowance to at least 80 percent. The crossing commits with
  * the increment and the receipt, so a redelivered event records nothing twice.
  *
+ * An event of an organization deleted for good is acknowledged without being counted.
+ *
  * @throws {MonthlyUsageError} `coverage-unknown` before the metric's start is recorded, so the kit
  * redelivers the event once the registration has recorded it.
  */
 export class RecordMonthlyUsage {
   // #region Constructor
-  /** Receives the unit of work bound to the tenant transaction, and the allowances when enabled. */
+  /**
+   * Receives the unit of work bound to the tenant transaction, the allowances when enabled and the
+   * tombstones.
+   */
   public constructor(
     private readonly counters: MonthlyUsageUnitOfWork,
     private readonly allowances: MonthlyAllowanceReader | null = null,
+    private readonly tombstones?: DeletedOrganizationReader,
   ) {}
   // #endregion
 
@@ -38,6 +45,7 @@ export class RecordMonthlyUsage {
     const units = monthlyIncrement(input.units);
     const period = usagePeriodOf(input.countedAt);
     await this.counters.run(input.organizationId, async (transaction) => {
+      if ((await this.tombstones?.isDeleted(input.organizationId)) === true) return;
       const start = await transaction.lockStart(input.metric);
       if (start === null) throw new MonthlyUsageError('coverage-unknown');
       if (!isMeasured(input.countedAt, start)) return;

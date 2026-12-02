@@ -165,7 +165,11 @@ configs:
                   "$$JS.API.CONSUMER.CREATE.EVENTS.billing-service__count-automation-runs.evt.automation.executed.v1",
                   "$$JS.API.CONSUMER.INFO.EVENTS.billing-service__count-automation-runs",
                   "$$JS.API.CONSUMER.MSG.NEXT.EVENTS.billing-service__count-automation-runs",
-                  "$$JS.ACK.EVENTS.billing-service__count-automation-runs.>"
+                  "$$JS.ACK.EVENTS.billing-service__count-automation-runs.>",
+                  "$$JS.API.CONSUMER.CREATE.EVENTS.billing-service__record-organization-deleted.evt.organization.deleted.v1",
+                  "$$JS.API.CONSUMER.INFO.EVENTS.billing-service__record-organization-deleted",
+                  "$$JS.API.CONSUMER.MSG.NEXT.EVENTS.billing-service__record-organization-deleted",
+                  "$$JS.ACK.EVENTS.billing-service__record-organization-deleted.>"
                 ]
               }
               subscribe: { allow: ["_INBOX.billing.>", "rebuild.billing.>"] }

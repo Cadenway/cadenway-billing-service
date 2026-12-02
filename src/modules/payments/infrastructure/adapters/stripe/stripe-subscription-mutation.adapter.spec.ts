@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createStripeSubscriptionMutationProvider } from './stripe-subscription-mutation.adapter.js';
+import {
+  createStripeSubscriptionCancellationProvider,
+  createStripeSubscriptionMutationProvider,
+} from './stripe-subscription-mutation.adapter.js';
 
 const sdk = vi.hoisted(() => {
   class StripeError extends Error {
@@ -22,6 +25,7 @@ const sdk = vi.hoisted(() => {
     configure: vi.fn<(options: unknown) => void>(),
     retrieve: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
     update: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
+    cancel: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
     release: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
     createSchedule: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
     retrieveSchedule: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
@@ -33,7 +37,11 @@ vi.mock('stripe', () => {
   class FakeStripe {
     // #region Properties
     /** Exposes the subscription operations of this adapter. */
-    public readonly subscriptions = { retrieve: sdk.retrieve, update: sdk.update };
+    public readonly subscriptions = {
+      retrieve: sdk.retrieve,
+      update: sdk.update,
+      cancel: sdk.cancel,
+    };
 
     /** Exposes the schedule operations of this adapter. */
     public readonly subscriptionSchedules = {
@@ -286,5 +294,61 @@ describe('Stripe subscription mutation provider', () => {
       renewalPhaseQuantity: 20,
     });
     expect(sdk.retrieve).toHaveBeenCalledWith('sub_atelier_nord', { expand: ['schedule'] });
+  });
+});
+
+describe('Stripe subscription cancellation provider', () => {
+  const cancellation = () =>
+    createStripeSubscriptionCancellationProvider(
+      'fixture-credential-placeholder',
+      false,
+      () => now,
+    );
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('cancels at once without proration or final invoice under the key of the deletion', async () => {
+    sdk.cancel.mockResolvedValue({ ...subscription, status: 'canceled' });
+
+    await expect(
+      cancellation().cancel({
+        subscriptionId: 'sub_atelier_nord',
+        providerKey: 'billing_deletion_019b7a10-2b3c-7d4e-8f5a-6b7c8d9e0f23',
+        deadline,
+      }),
+    ).resolves.toBe('applied');
+    expect(sdk.cancel).toHaveBeenCalledExactlyOnceWith(
+      'sub_atelier_nord',
+      { prorate: false, invoice_now: false },
+      { idempotencyKey: 'billing_deletion_019b7a10-2b3c-7d4e-8f5a-6b7c8d9e0f23:cancel-now' },
+    );
+    expect(sdk.configure).toHaveBeenCalledWith(
+      expect.objectContaining({ timeout: 30_000, maxNetworkRetries: 0 }),
+    );
+  });
+
+  it('separates the refusal of an ended subscription from an uncertain outcome', async () => {
+    const input = {
+      subscriptionId: 'sub_atelier_nord',
+      providerKey: 'billing_deletion_key',
+      deadline,
+    };
+    sdk.cancel.mockRejectedValueOnce(new sdk.StripeError(400));
+    await expect(cancellation().cancel(input)).resolves.toBe('refused');
+    sdk.cancel.mockRejectedValueOnce(new sdk.StripeError(500));
+    await expect(cancellation().cancel(input)).resolves.toBe('uncertain');
+    await expect(
+      cancellation().cancel({ ...input, deadline: new Date(now + 20_000) }),
+    ).resolves.toBe('uncertain');
+    expect(sdk.cancel).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads the status of a subscription of the configured mode only', async () => {
+    sdk.retrieve.mockResolvedValueOnce({ ...subscription, status: 'canceled' });
+    await expect(cancellation().readStatus('sub_atelier_nord', deadline)).resolves.toBe('canceled');
+    sdk.retrieve.mockResolvedValueOnce({ ...subscription, livemode: true });
+    await expect(cancellation().readStatus('sub_atelier_nord', deadline)).rejects.toThrow();
   });
 });

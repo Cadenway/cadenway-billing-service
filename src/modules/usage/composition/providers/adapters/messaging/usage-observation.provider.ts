@@ -6,6 +6,7 @@ import type { FactoryProvider } from '@nestjs/common';
 
 import type { AppConfig } from '../../../../../../config/app-config.js';
 import { GetBillingEntitlement } from '../../../../../payments/public/subscriptions/get-billing-entitlement.js';
+import { CheckOrganizationDeleted } from '../../../../../tombstones/public/tombstones/check-organization-deleted.js';
 import { RecordUsageObservation } from '../../../../application/use-cases/commands/observations/record-usage-observation/record-usage-observation.use-case.js';
 import { DrizzleUsageObservationUnitOfWork } from '../../../../infrastructure/persistence/drizzle/transactions/observations/drizzle-usage-observation.unit-of-work.js';
 import { DrizzleUsageRebuildUnitOfWork } from '../../../../infrastructure/persistence/drizzle/transactions/rebuild/drizzle-usage-rebuild.unit-of-work.js';
@@ -14,11 +15,18 @@ import { UsageOrganizationCreatedHandler } from '../../../../presentation/messag
 
 const observationsProvider: FactoryProvider<UsageObservationEventsHandler> = {
   provide: UsageObservationEventsHandler,
-  inject: [EventConsumers, TenantTransactionRunner, GetBillingEntitlement, CONFIG],
+  inject: [
+    EventConsumers,
+    TenantTransactionRunner,
+    GetBillingEntitlement,
+    CheckOrganizationDeleted,
+    CONFIG,
+  ],
   useFactory: (
     consumers: EventConsumers,
     runner: TenantTransactionRunner<DatabaseSchema>,
     entitlement: GetBillingEntitlement,
+    deleted: CheckOrganizationDeleted,
     config: AppConfig,
   ): UsageObservationEventsHandler => {
     const observations = new DrizzleUsageObservationUnitOfWork(runner, (organizationId) =>
@@ -26,7 +34,9 @@ const observationsProvider: FactoryProvider<UsageObservationEventsHandler> = {
     );
     return new UsageObservationEventsHandler(
       consumers,
-      new RecordUsageObservation(observations),
+      new RecordUsageObservation(observations, {
+        isDeleted: (organizationId) => deleted.execute({ organizationId }),
+      }),
       config.BILLING_USAGE_ENABLED,
     );
   },
@@ -34,18 +44,26 @@ const observationsProvider: FactoryProvider<UsageObservationEventsHandler> = {
 
 const organizationCreatedProvider: FactoryProvider<UsageOrganizationCreatedHandler> = {
   provide: UsageOrganizationCreatedHandler,
-  inject: [EventConsumers, TenantTransactionRunner, CONFIG],
+  inject: [EventConsumers, TenantTransactionRunner, CheckOrganizationDeleted, CONFIG],
   useFactory: (
     consumers: EventConsumers,
     runner: TenantTransactionRunner<DatabaseSchema>,
+    deleted: CheckOrganizationDeleted,
     config: AppConfig,
   ): UsageOrganizationCreatedHandler => {
-    const rebuild = new DrizzleUsageRebuildUnitOfWork(runner);
+    const tombstones = {
+      isDeleted: (organizationId: string) => deleted.execute({ organizationId }),
+    };
+    const rebuild = new DrizzleUsageRebuildUnitOfWork(runner, undefined, tombstones);
     return new UsageOrganizationCreatedHandler(
       consumers,
       {
-        execute: ({ organizationId }) =>
-          rebuild.run(organizationId, (transaction) => transaction.lockOrganization()),
+        // A late creation event of a deleted organization is acknowledged without enrolling it;
+        // the check joins the kit's receipt transaction.
+        execute: async ({ organizationId }) => {
+          if (await tombstones.isDeleted(organizationId)) return;
+          await rebuild.run(organizationId, (transaction) => transaction.lockOrganization());
+        },
       },
       config.BILLING_USAGE_ENABLED,
     );

@@ -6,6 +6,7 @@ import {
 import { z } from 'zod';
 
 import type { BillingEntitlement } from '../../../../../application/models/subscriptions/billing-entitlement.model.js';
+import type { DeletedOrganizationReader } from '../../../../../application/ports/outbound/billing/tombstones/deleted-organization-reader.port.js';
 import type { FreeEntitlementMigrationStore } from '../../../../../application/ports/outbound/transactions/subscriptions/free-entitlement-migration-store.port.js';
 import type { StripeEntitlementOutbox } from '../../../../messaging/outbox/subscriptions/stripe-entitlement-outbox.adapter.js';
 import type { SubscriptionRecordOutbox } from '../../../../messaging/outbox/subscriptions/subscription-record-outbox.adapter.js';
@@ -32,6 +33,7 @@ export class DrizzleFreeEntitlementMigration implements FreeEntitlementMigration
     private readonly legacy: BillingEntitlement,
     private readonly entitlements: Pick<StripeEntitlementOutbox, 'append'>,
     private readonly records: Pick<SubscriptionRecordOutbox, 'append'>,
+    private readonly tombstones?: Pick<DeletedOrganizationReader, 'isDeleted'>,
   ) {}
   // #endregion
 
@@ -47,6 +49,8 @@ export class DrizzleFreeEntitlementMigration implements FreeEntitlementMigration
       if (scope.kind !== 'tenant' || scope.organizationId !== organizationId) {
         throw new Error('The Free limits migration does not match the tenant scope.');
       }
+      // A deleted organization keeps no entitlement: the migration writes nothing for it.
+      if ((await this.tombstones?.isDeleted(organizationId)) === true) return 'unchanged';
       await lockBillingEntitlement(scope, organizationId, 'exclusive');
       const found = await scope.client.query(
         `select plan, seats, storage_bytes, version from stripe_subscription_snapshots

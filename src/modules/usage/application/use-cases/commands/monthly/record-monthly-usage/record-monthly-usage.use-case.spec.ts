@@ -237,3 +237,18 @@ describe('RecordMonthlyUsage', () => {
     });
   });
 });
+
+describe('RecordMonthlyUsage of a deleted organization', () => {
+  it('acknowledges the event without counting it', async () => {
+    const { unitOfWork, add } = counters(start);
+    await new RecordMonthlyUsage(unitOfWork, null, {
+      isDeleted: () => Promise.resolve(true),
+    }).execute({
+      organizationId: atelierNordId,
+      metric: 'automation-runs',
+      countedAt: new Date('2026-12-20T08:00:00Z'),
+      units: 1,
+    });
+    expect(add).not.toHaveBeenCalled();
+  });
+});

@@ -123,3 +123,29 @@ describe('ReconcileStripeWebhookDelivery', () => {
     });
   });
 });
+
+describe('ReconcileStripeWebhookDelivery for a deleted organization', () => {
+  it('settles a pending delivery without touching the subscription or Checkout', async () => {
+    const { hasSettlement, resolve, readTenantBinding, subscription, checkout } = setup();
+    const reconcile = new ReconcileStripeWebhookDelivery(
+      { hasSettlement, resolve },
+      readTenantBinding,
+      subscription,
+      checkout,
+      { isDeleted: () => Promise.resolve(true) },
+    );
+
+    await expect(reconcile.execute(delivery)).resolves.toBe('settled');
+    await expect(
+      reconcile.execute({
+        kind: 'checkout',
+        organizationId: 'atelier-nord',
+        eventId: 'evt_checkout',
+        sessionId: 'cs_fixture',
+      }),
+    ).resolves.toBe('settled');
+    expect(resolve).not.toHaveBeenCalled();
+    expect(subscription).not.toHaveBeenCalled();
+    expect(checkout).not.toHaveBeenCalled();
+  });
+});

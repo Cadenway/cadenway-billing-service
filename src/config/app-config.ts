@@ -64,6 +64,10 @@ import { z } from 'zod';
  *   `BILLING_WEB_BILLING_PATH`.
  * - `BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID` and `BILLING_STRIPE_TEAM_YEARLY_PRICE_ID` name the allowed
  *   Team prices the plan catalog and Checkout offer per interval.
+ * - `BILLING_ORGANIZATION_DELETION_ENABLED` consumes `organization.deleted.v1`, recovers missed
+ *   deletions from organization-service's export and erases the Billing rows of each deleted
+ *   organization after cancelling its Stripe subscription; it requires `ORGANIZATION_SERVICE_URL`
+ *   and `INTERNAL_TOKEN_PRIVATE_JWK`.
  * - `ORGANIZATION_SERVICE_URL`, `STORAGE_SERVICE_URL` and `INTERNAL_TOKEN_PRIVATE_JWK`
  *   identify and authenticate the authority reads when the worker is enabled.
  *
@@ -86,6 +90,7 @@ export type AppConfig = BaseConfig &
     readonly BILLING_SEAT_DECREASE_ENABLED: boolean;
     readonly BILLING_SALES_REQUESTS_ENABLED: boolean;
     readonly BILLING_NEW_FREE_LIMITS_ENABLED: boolean;
+    readonly BILLING_ORGANIZATION_DELETION_ENABLED: boolean;
     readonly IDENTITY_SERVICE_URL?: string | undefined;
     readonly BILLING_STRIPE_API_KEY?: string | undefined;
     readonly BILLING_STRIPE_TEAM_PRICE_IDS?: readonly string[] | undefined;
@@ -236,6 +241,10 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),
+    BILLING_ORGANIZATION_DELETION_ENABLED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
     IDENTITY_SERVICE_URL: sourceOrigin('Identity').optional(),
     BILLING_STRIPE_API_KEY: z
       .string()
@@ -338,6 +347,17 @@ export const appConfigSchema: z.ZodType<AppConfig> = z
           path: ['BILLING_SALES_REQUESTS_ENABLED'],
           message: 'Sales requests report the measured seats in use: enable Billing usage.',
         });
+      }
+    }
+    if (config.BILLING_ORGANIZATION_DELETION_ENABLED) {
+      for (const key of ['ORGANIZATION_SERVICE_URL', 'INTERNAL_TOKEN_PRIVATE_JWK'] as const) {
+        if (config[key] === undefined) {
+          context.addIssue({
+            code: 'custom',
+            path: [key],
+            message: 'Required to recover deleted organizations.',
+          });
+        }
       }
     }
     if (config.BILLING_SEAT_DECREASE_ENABLED && !config.BILLING_STRIPE_SETTLEMENT_ENABLED) {
