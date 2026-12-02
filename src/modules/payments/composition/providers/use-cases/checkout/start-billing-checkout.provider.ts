@@ -7,6 +7,7 @@ import type { FactoryProvider } from '@nestjs/common';
 import type { AppConfig } from '../../../../../../config/app-config.js';
 import { ResolveTeamPrice } from '../../../../../plans/public/catalog/resolve-team-price.js';
 import { GetFreePlan } from '../../../../../plans/public/limits/get-free-plan.js';
+import { CheckOrganizationDeleted } from '../../../../../tombstones/public/tombstones/check-organization-deleted.js';
 import { ReconcileStripeCheckout } from '../../../../application/use-cases/commands/checkout/reconcile-stripe-checkout/reconcile-stripe-checkout.use-case.js';
 import { StartBillingCheckout } from '../../../../application/use-cases/commands/checkout/start-billing-checkout/start-billing-checkout.use-case.js';
 import { GetBillingEntitlement } from '../../../../application/use-cases/queries/subscriptions/get-billing-entitlement/get-billing-entitlement.use-case.js';
@@ -24,6 +25,7 @@ export const startBillingCheckoutProvider: FactoryProvider<StartBillingCheckout 
     GetFreePlan,
     ReconcileStripeCheckout,
     ResolveTeamPrice,
+    CheckOrganizationDeleted,
   ],
   useFactory: async (
     config: AppConfig,
@@ -32,6 +34,7 @@ export const startBillingCheckoutProvider: FactoryProvider<StartBillingCheckout 
     freePlan: GetFreePlan,
     reconciliation: ReconcileStripeCheckout | null,
     prices: ResolveTeamPrice,
+    deleted: CheckOrganizationDeleted,
   ): Promise<StartBillingCheckout | null> => {
     const {
       BILLING_STRIPE_CHECKOUT_PRICE_ID: priceId,
@@ -64,6 +67,7 @@ export const startBillingCheckoutProvider: FactoryProvider<StartBillingCheckout 
         runner,
         createHash('sha256').update(key).digest('hex'),
         config.BILLING_STRIPE_FREE_RETURN_ENABLED ? limits : undefined,
+        { isDeleted: (organizationId) => deleted.execute({ organizationId }) },
       ),
       createOrganizationCheckoutAuthority(
         client,

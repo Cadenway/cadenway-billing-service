@@ -11,6 +11,7 @@ import { z } from 'zod';
 import type { SalesRequestKey } from '../../../../../application/models/requests/sales-request-key.model.js';
 import type { SalesRequestReceipt } from '../../../../../application/models/requests/sales-request-receipt.model.js';
 import type { SalesRequestResult } from '../../../../../application/models/requests/sales-request-result.model.js';
+import type { DeletedOrganizationReader } from '../../../../../application/ports/outbound/billing/tombstones/deleted-organization-reader.port.js';
 import type { SalesRequestUnitOfWork } from '../../../../../application/ports/outbound/transactions/requests/sales-request-unit-of-work.port.js';
 import { salesRequestWindowDays } from '../../../../../domain/policies/requests/sales-request-window.policy.js';
 import type { SalesRequestOutbox } from '../../../../messaging/outbox/requests/sales-request-outbox.adapter.js';
@@ -41,10 +42,15 @@ function digest(value: string): string {
 /** Serializes the sales requests of an organization with its idempotency records. */
 export class DrizzleSalesRequestUnitOfWork implements SalesRequestUnitOfWork {
   // #region Constructor
-  /** Binds the tenant runner and the restricted outbox. */
+  /**
+   * Binds the tenant runner, the restricted outbox and the tombstones. Every writing transaction
+   * checks the tombstone first, under the organization's shared deletion lock, and writes nothing
+   * for a deleted organization.
+   */
   public constructor(
     private readonly tenant: TenantTransactionRunner<DatabaseSchema>,
     private readonly outbox: Pick<SalesRequestOutbox, 'append'>,
+    private readonly tombstones?: DeletedOrganizationReader,
   ) {}
   // #endregion
 
@@ -54,6 +60,7 @@ export class DrizzleSalesRequestUnitOfWork implements SalesRequestUnitOfWork {
     assertNoActiveTransaction();
     return this.tenant.run(async (scope) => {
       this.assertTenant(scope, key.organizationId);
+      await this.refuseDeleted(key.organizationId);
       await this.lock(scope, key.organizationId);
       const found = await scope.client.query(
         `select body_digest, status, response_body,
@@ -99,6 +106,7 @@ export class DrizzleSalesRequestUnitOfWork implements SalesRequestUnitOfWork {
     assertNoActiveTransaction();
     return this.tenant.run(async (scope) => {
       this.assertTenant(scope, key.organizationId);
+      await this.refuseDeleted(key.organizationId);
       await this.lock(scope, key.organizationId);
       await this.holdLease(scope, key, lease);
       let receipt = await this.recent(scope, key.organizationId);
@@ -143,9 +151,17 @@ export class DrizzleSalesRequestUnitOfWork implements SalesRequestUnitOfWork {
     assertNoActiveTransaction();
     await this.tenant.run(async (scope) => {
       this.assertTenant(scope, key.organizationId);
+      await this.refuseDeleted(key.organizationId);
       await this.holdLease(scope, key, lease);
       await this.completeKey(scope, key, result);
     });
+  }
+
+  /** Refuses a deleted organization, which answers `503 billing.unavailable`. */
+  private async refuseDeleted(organizationId: string): Promise<void> {
+    if ((await this.tombstones?.isDeleted(organizationId)) === true) {
+      throw new Error('The organization is deleted.');
+    }
   }
 
   /** Deletes the key this lease holds, so that a retry with it starts again. */

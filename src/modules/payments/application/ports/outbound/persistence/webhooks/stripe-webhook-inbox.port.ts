@@ -4,7 +4,10 @@ import type { StripeWebhookLease } from '../../../../models/webhooks/stripe-webh
 /** Durably admits verified provider identities and coordinates leased processing. */
 export interface StripeWebhookInbox {
   // #region Methods
-  /** Returns true once this exact delivery is committed or already recorded. */
+  /**
+   * Returns true once this exact delivery is committed or already recorded, or, without recording
+   * it, when its organization is deleted for good (checked in the same transaction).
+   */
   enqueue(delivery: StripeWebhookDelivery): Promise<boolean>;
 
   /** Claims at most one due delivery and commits before calling the provider. */

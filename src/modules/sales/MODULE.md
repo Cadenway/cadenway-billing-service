@@ -53,7 +53,9 @@ None.
 ## Invariants
 
 - `EraseOrganizationSalesRequests` deletes the whole requests and idempotency records of an
-  organization deleted for good, 500 rows per table and transaction.
+  organization deleted for good, 500 rows per table and transaction. Every writing transaction of
+  a sales request checks the tombstone first, under the shared deletion lock, and writes nothing
+  for a deleted organization (`503 billing.unavailable`).
 - At most one request per organization publishes an event in any 7 days; the 7-day rule is
   checked again under the organization's lock in the recording transaction.
 - The message and both addresses stay until the relay has published the event, then 30 days

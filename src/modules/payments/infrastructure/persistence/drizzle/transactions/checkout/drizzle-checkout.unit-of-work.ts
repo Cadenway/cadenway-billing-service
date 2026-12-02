@@ -12,6 +12,7 @@ import type { CheckoutClaim } from '../../../../../application/models/checkout/c
 import type { CheckoutProviderRequest } from '../../../../../application/models/checkout/checkout-provider-request.model.js';
 import type { CheckoutRecoveryTarget } from '../../../../../application/models/checkout/checkout-recovery-target.model.js';
 import type { FirstCheckoutDispatch } from '../../../../../application/models/checkout/first-checkout-dispatch.model.js';
+import type { DeletedOrganizationReader } from '../../../../../application/ports/outbound/billing/tombstones/deleted-organization-reader.port.js';
 import type { CheckoutUnitOfWork } from '../../../../../application/ports/outbound/transactions/checkout/checkout-unit-of-work.port.js';
 import type { StartBillingCheckoutInput } from '../../../../../application/use-cases/commands/checkout/start-billing-checkout/start-billing-checkout.input.js';
 import { lockBillingEntitlement } from '../subscriptions/lock-billing-entitlement.transaction.js';
@@ -78,6 +79,7 @@ export class DrizzleCheckoutUnitOfWork implements CheckoutUnitOfWork {
       readonly legacy?: { readonly seats: number; readonly storageBytes: number };
       readonly accepted?: readonly { readonly seats: number; readonly storageBytes: number }[];
     },
+    private readonly tombstones?: Pick<DeletedOrganizationReader, 'isDeleted'>,
   ) {
     if (!/^[a-f0-9]{64}$/u.test(dispatchKeyDigest)) {
       throw new Error('Checkout dispatch requires a valid credential digest.');
@@ -92,6 +94,7 @@ export class DrizzleCheckoutUnitOfWork implements CheckoutUnitOfWork {
     const digest = createHash('sha256').update(input.idempotencyKey, 'utf8').digest('hex');
     return this.runner.run(async (scope) => {
       this.assertTenant(scope, input.organizationId);
+      if (await this.isDeleted(input.organizationId)) return { status: 'unavailable' };
       await lockBillingEntitlement(scope, input.organizationId, 'shared');
       await this.lockCheckout(scope, input.organizationId);
       const found = await scope.client.query(
@@ -192,6 +195,10 @@ export class DrizzleCheckoutUnitOfWork implements CheckoutUnitOfWork {
     assertNoActiveTransaction();
     return this.runner.run(async (scope) => {
       this.assertTenant(scope, organizationId);
+      // The dispatch fence: a deleted organization sends nothing more to Stripe. The check holds
+      // the shared deletion lock, so the erasure, which takes it exclusively before reading the
+      // reservations, sees every request committed here.
+      if (await this.isDeleted(organizationId)) return null;
       await lockBillingEntitlement(scope, organizationId, 'shared');
       await this.lockCheckout(scope, organizationId);
       const binding = await this.checkoutBinding(scope, organizationId);
@@ -339,6 +346,11 @@ export class DrizzleCheckoutUnitOfWork implements CheckoutUnitOfWork {
         [organizationId, token],
       );
     });
+  }
+
+  /** Whether the organization is deleted, under its shared deletion lock in this transaction. */
+  private async isDeleted(organizationId: string): Promise<boolean> {
+    return (await this.tombstones?.isDeleted(organizationId)) === true;
   }
 
   /** Refuses to use an explicit tenant different from the active transaction context. */

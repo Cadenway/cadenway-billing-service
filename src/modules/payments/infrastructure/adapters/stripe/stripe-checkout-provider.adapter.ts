@@ -8,6 +8,7 @@ import type { CheckoutRecoveryTarget } from '../../../application/models/checkou
 import type { StripeCheckoutSession } from '../../../application/models/checkout/stripe-checkout-session.model.js';
 import type { CheckoutProvider } from '../../../application/ports/outbound/providers/checkout/checkout-provider.port.js';
 import type { CheckoutSessionExpirer } from '../../../application/ports/outbound/providers/checkout/checkout-session-expirer.port.js';
+import type { CheckoutSessionFinder } from '../../../application/ports/outbound/providers/checkout/checkout-session-finder.port.js';
 import type { StripeCheckoutSessionReader } from '../../../application/ports/outbound/providers/checkout/stripe-checkout-session-reader.port.js';
 
 const requestTimeoutMs = 5_000;
@@ -234,6 +235,34 @@ export function createStripeCheckoutSessionExpirer(apiKey: string): CheckoutSess
   };
 }
 
+/**
+ * Finds the session of a Checkout reservation whose session id was never committed, for the
+ * deletion of its organization. Only a complete read of the creation window yields `absent`; a
+ * provider error, a timeout, a malformed or ambiguous answer yields `unknown`.
+ */
+export function createStripeCheckoutSessionFinder(
+  apiKey: string,
+  liveMode: boolean,
+): CheckoutSessionFinder {
+  const stripe = checkoutClient(apiKey);
+  return {
+    async find(target) {
+      assertNoActiveTransaction();
+      if (target.sessionId !== null) return { status: 'found', sessionId: target.sessionId };
+      if (!checkoutKey.safeParse(target.providerKey).success) return { status: 'unknown' };
+      try {
+        const deadline =
+          performance.now() + Math.min(requestTimeoutMs, remainingBudgetMs() ?? Infinity);
+        const search = await searchSession(stripe, liveMode, target, deadline);
+        if (search.kind === 'found') return { status: 'found', sessionId: search.id };
+        return search.kind === 'absent' ? { status: 'absent' } : { status: 'unknown' };
+      } catch {
+        return { status: 'unknown' };
+      }
+    },
+  };
+}
+
 function checkoutClient(apiKey: string): Stripe['checkout']['sessions'] {
   const stripe = new Stripe(apiKey, {
     timeout: requestTimeoutMs,
@@ -354,16 +383,37 @@ async function locateSession(
   target: CheckoutRecoveryTarget,
   deadline: number,
 ): Promise<string | null> {
+  const search = await searchSession(stripe, liveMode, target, deadline);
+  return search.kind === 'found' ? search.id : null;
+}
+
+/**
+ * Lists the sessions created in the window the reservation's request could have been sent in.
+ * `absent` only when every page of that window was read without any anomaly and none carries the
+ * reservation's reference; any malformed page, ambiguity or page limit is `inconclusive`, and a
+ * provider error rejects.
+ */
+async function searchSession(
+  stripe: Stripe['checkout']['sessions'],
+  liveMode: boolean,
+  target: CheckoutRecoveryTarget,
+  deadline: number,
+): Promise<
+  { readonly kind: 'found'; readonly id: string } | { readonly kind: 'absent' | 'inconclusive' }
+> {
+  const inconclusive = { kind: 'inconclusive' } as const;
   const startedAt = Math.floor(target.providerStartedAt.getTime() / 1_000);
   const now = Math.floor(Date.now() / 1_000);
   // A suspended dispatcher could have sent a legacy request after the key retention window.
   const latestCreation = target.expiresAt ?? now;
-  if (!Number.isSafeInteger(startedAt) || !Number.isSafeInteger(latestCreation)) return null;
+  if (!Number.isSafeInteger(startedAt) || !Number.isSafeInteger(latestCreation)) {
+    return inconclusive;
+  }
   const created = {
     gte: Math.max(0, startedAt - creationClockSkewSeconds),
     lte: Math.min(now, latestCreation) + creationClockSkewSeconds,
   };
-  if (created.lte < created.gte) return null;
+  if (created.lte < created.gte) return inconclusive;
   const visited = new Set<string>();
   let candidate: string | null = null;
   let cursor: string | undefined;
@@ -378,22 +428,24 @@ async function locateSession(
         { timeout: recoveryTimeout(deadline) },
       ),
     );
-    if (!page.success) return null;
+    if (!page.success) return inconclusive;
     for (const entry of page.data.data) {
-      if (entry.livemode !== liveMode || visited.has(entry.id)) return null;
+      if (entry.livemode !== liveMode || visited.has(entry.id)) return inconclusive;
       visited.add(entry.id);
 
       const referenceMatches = entry.client_reference_id === target.providerKey;
       const metadataMatches = entry.metadata?.cadenway_checkout_key === target.providerKey;
       if (!referenceMatches && !metadataMatches) continue;
-      if (!referenceMatches || !metadataMatches || candidate !== null) return null;
+      if (!referenceMatches || !metadataMatches || candidate !== null) return inconclusive;
       candidate = entry.id;
     }
-    if (!page.data.has_more) return candidate;
+    if (!page.data.has_more) {
+      return candidate === null ? { kind: 'absent' } : { kind: 'found', id: candidate };
+    }
     cursor = page.data.data.at(-1)?.id;
-    if (cursor === undefined) return null;
+    if (cursor === undefined) return inconclusive;
   }
-  return null;
+  return inconclusive;
 }
 
 function recoveryTimeout(deadline: number): number {

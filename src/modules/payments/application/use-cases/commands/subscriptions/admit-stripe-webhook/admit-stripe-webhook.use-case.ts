@@ -47,7 +47,7 @@ export class AdmitStripeWebhook {
             ? 'accepted'
             : 'unavailable';
         }
-        if (await this.isDeleted(attempt.organizationId)) return 'accepted';
+        // The inbox write checks the tombstone in its own transaction.
         const recorded = await this.durable.enqueue({
           kind: 'checkout',
           organizationId: attempt.organizationId,
@@ -78,8 +78,8 @@ export class AdmitStripeWebhook {
         ? 'accepted'
         : 'unavailable';
     }
-    if (await this.isDeleted(binding.organizationId)) return 'accepted';
     if (this.durable !== null) {
+      // The inbox write checks the tombstone in its own transaction.
       const recorded = await this.durable.enqueue({
         ...delivery,
         organizationId: binding.organizationId,
@@ -87,6 +87,7 @@ export class AdmitStripeWebhook {
       return recorded ? 'accepted' : 'unavailable';
     }
 
+    if (await this.isDeleted(binding.organizationId)) return 'accepted';
     const result = await this.settle({
       organizationId: binding.organizationId,
       eventId: delivery.eventId,

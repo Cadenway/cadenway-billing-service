@@ -79,6 +79,16 @@ export class DrizzleOrganizationTombstoneRepository implements OrganizationTombs
     });
   }
 
+  /** Takes the exclusive deletion lock of the organization in the joined tenant transaction. */
+  public excludeWriters(organizationId: string): Promise<void> {
+    return this.tenant.run(async (scope) => {
+      assertTenant(scope, organizationId);
+      await scope.client.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        lockKey(organizationId),
+      ]);
+    });
+  }
+
   /** Looks the customer up across tenants, read-only. */
   public isStripeCustomerDeleted(customerId: string): Promise<boolean> {
     return this.system.run(

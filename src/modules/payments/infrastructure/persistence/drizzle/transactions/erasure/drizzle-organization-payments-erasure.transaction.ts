@@ -89,13 +89,21 @@ async function isReserved(
 
 /**
  * Ends the Payments data of a deleted organization in its tenant transactions. Each transaction
- * takes the entitlement lock first, as every Payments writer does, then the record row, so a
- * settlement, a commit or a backfill either finished before the batch or finds the binding gone.
+ * first takes the organization's deletion lock exclusively, so every guarded writer (a Checkout
+ * dispatch, a reservation, an inbox admission) that passed its tombstone check has committed, then
+ * the entitlement lock, as every Payments writer does, then the record row, so a settlement, a
+ * commit or a backfill either finished before the batch or finds the binding gone.
  */
 export class DrizzleOrganizationPaymentsErasure implements OrganizationPaymentsErasure {
   // #region Constructor
-  /** Receives the tenant runner. */
-  public constructor(private readonly tenant: TenantTransactionRunner<DatabaseSchema>) {}
+  /**
+   * Receives the tenant runner and the fence that takes the organization's deletion lock
+   * exclusively in the same transaction, before any reservation or binding is read.
+   */
+  public constructor(
+    private readonly tenant: TenantTransactionRunner<DatabaseSchema>,
+    private readonly excludeWriters: (organizationId: string) => Promise<void>,
+  ) {}
   // #endregion
 
   // #region Methods
@@ -106,6 +114,8 @@ export class DrizzleOrganizationPaymentsErasure implements OrganizationPaymentsE
     assertNoActiveTransaction();
     return this.tenant.run(async (scope) => {
       assertTenant(scope, organizationId);
+      // A Checkout dispatch or a reservation that passed its tombstone check commits first.
+      await this.excludeWriters(organizationId);
       await lockBillingEntitlement(scope, organizationId, 'exclusive');
       if (await isReserved(scope, organizationId)) return { kind: 'reserved' } as const;
       const found = await scope.client.query(
@@ -144,6 +154,8 @@ export class DrizzleOrganizationPaymentsErasure implements OrganizationPaymentsE
     assertNoActiveTransaction();
     return this.tenant.run(async (scope) => {
       assertTenant(scope, organizationId);
+      // A Checkout dispatch or a reservation that passed its tombstone check commits first.
+      await this.excludeWriters(organizationId);
       await lockBillingEntitlement(scope, organizationId, 'exclusive');
       if (await isReserved(scope, organizationId)) return 'reserved';
       let remaining = false;

@@ -6,6 +6,7 @@ import type { CheckoutRecoveryTarget } from '../../../application/models/checkou
 import {
   createStripeCheckoutProvider,
   createStripeCheckoutSessionExpirer,
+  createStripeCheckoutSessionFinder,
   createStripeCheckoutSessionReader,
 } from './stripe-checkout-provider.adapter.js';
 
@@ -585,5 +586,62 @@ describe('Stripe Checkout session expirer', () => {
     await expect(expirer.expire('cs_test_fixture', 'key')).resolves.toBe('uncertain');
     await expect(expirer.expire('cs_test_fixture', 'key')).resolves.toBe('refused');
     await expect(expirer.expire('not-a-session', 'key')).resolves.toBe('refused');
+  });
+});
+
+describe('Stripe Checkout session finder', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sdk.useRealSdk = false;
+  });
+
+  const unrelated = {
+    ...opened,
+    id: 'cs_test_other',
+    client_reference_id: 'checkout_other',
+    metadata: { cadenway_checkout_key: 'checkout_other' },
+  };
+
+  it('reports a session absent only after reading the whole creation window', async () => {
+    sdk.list
+      .mockResolvedValueOnce({ object: 'list', has_more: true, data: [unrelated] })
+      .mockResolvedValueOnce({ object: 'list', has_more: false, data: [] });
+    await expect(
+      createStripeCheckoutSessionFinder('fixture-credential-placeholder', false).find({
+        ...target,
+        sessionId: null,
+      }),
+    ).resolves.toEqual({ status: 'absent' });
+    expect(sdk.list).toHaveBeenCalledTimes(2);
+  });
+
+  it('finds the session carrying the reservation reference', async () => {
+    sdk.list.mockResolvedValueOnce({ object: 'list', has_more: false, data: [unrelated, opened] });
+    await expect(
+      createStripeCheckoutSessionFinder('fixture-credential-placeholder', false).find({
+        ...target,
+        sessionId: null,
+      }),
+    ).resolves.toEqual({ status: 'found', sessionId: opened.id });
+  });
+
+  it('answers unknown for a provider error, a malformed page or an ambiguous answer', async () => {
+    const finder = createStripeCheckoutSessionFinder('fixture-credential-placeholder', false);
+    sdk.list.mockRejectedValueOnce(new Error('connection reset'));
+    await expect(finder.find({ ...target, sessionId: null })).resolves.toEqual({
+      status: 'unknown',
+    });
+    sdk.list.mockResolvedValueOnce({ object: 'list', has_more: false, data: [{ id: 'bad' }] });
+    await expect(finder.find({ ...target, sessionId: null })).resolves.toEqual({
+      status: 'unknown',
+    });
+    sdk.list.mockResolvedValueOnce({
+      object: 'list',
+      has_more: false,
+      data: [opened, { ...opened, id: 'cs_test_twin' }],
+    });
+    await expect(finder.find({ ...target, sessionId: null })).resolves.toEqual({
+      status: 'unknown',
+    });
   });
 });

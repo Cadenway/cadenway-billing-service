@@ -19,6 +19,12 @@ export interface OrganizationTombstoneStore {
   /** Whether the organization of the current tenant transaction is deleted. */
   readonly isDeleted: (organizationId: string) => Promise<boolean>;
 
+  /**
+   * Takes the organization's deletion lock exclusively in the current tenant transaction: every
+   * guarded writer of the organization waits until that transaction ends.
+   */
+  readonly excludeWriters: (organizationId: string) => Promise<void>;
+
   /** Whether a Stripe customer belonged to an organization deleted since, across tenants. */
   readonly isStripeCustomerDeleted: (customerId: string) => Promise<boolean>;
 

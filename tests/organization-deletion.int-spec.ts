@@ -25,17 +25,21 @@ import { appConfigSchema } from '../src/config/app-config.js';
 import { EraseDeletedOrganization } from '../src/modules/erasure/application/use-cases/commands/erasure/erase-deleted-organization/erase-deleted-organization.use-case.js';
 import type { StripeCheckoutSession } from '../src/modules/payments/application/models/checkout/stripe-checkout-session.model.js';
 import type { DeletionStripe } from '../src/modules/payments/application/models/erasure/deletion-stripe.model.js';
-import type { CheckoutProvider } from '../src/modules/payments/application/ports/outbound/providers/checkout/checkout-provider.port.js';
+import type { CheckoutSessionFinder } from '../src/modules/payments/application/ports/outbound/providers/checkout/checkout-session-finder.port.js';
 import type { CheckoutSessionExpirer } from '../src/modules/payments/application/ports/outbound/providers/checkout/checkout-session-expirer.port.js';
 import type { StripeCheckoutSessionReader } from '../src/modules/payments/application/ports/outbound/providers/checkout/stripe-checkout-session-reader.port.js';
 import { CancelDeletedOrganizationSubscription } from '../src/modules/payments/application/use-cases/commands/erasure/cancel-deleted-organization-subscription/cancel-deleted-organization-subscription.use-case.js';
 import { EraseOrganizationPayments } from '../src/modules/payments/application/use-cases/commands/erasure/erase-organization-payments/erase-organization-payments.use-case.js';
 import type { SubscriptionCancellationProvider } from '../src/modules/payments/application/ports/outbound/providers/subscriptions/subscription-cancellation-provider.port.js';
+import { DrizzleStripeWebhookInboxWrites } from '../src/modules/payments/infrastructure/persistence/drizzle/repositories/webhooks/drizzle-stripe-webhook-inbox-writes.repository.js';
+import { DrizzleCheckoutUnitOfWork } from '../src/modules/payments/infrastructure/persistence/drizzle/transactions/checkout/drizzle-checkout.unit-of-work.js';
 import { DrizzleOrganizationPaymentsErasure } from '../src/modules/payments/infrastructure/persistence/drizzle/transactions/erasure/drizzle-organization-payments-erasure.transaction.js';
 import { EraseOrganizationSalesRequests } from '../src/modules/sales/application/use-cases/commands/erasure/erase-organization-sales-requests/erase-organization-sales-requests.use-case.js';
+import { DrizzleSalesRequestUnitOfWork } from '../src/modules/sales/infrastructure/persistence/drizzle/transactions/requests/drizzle-sales-request.unit-of-work.js';
 import { CompleteOrganizationErasure } from '../src/modules/tombstones/application/use-cases/commands/erasure/complete-organization-erasure/complete-organization-erasure.use-case.js';
 import { RecordErasedStripeReferences } from '../src/modules/tombstones/application/use-cases/commands/erasure/record-erased-stripe-references/record-erased-stripe-references.use-case.js';
 import { RecoverDeletedOrganizations } from '../src/modules/tombstones/application/use-cases/commands/recovery/recover-deleted-organizations/recover-deleted-organizations.use-case.js';
+import { ExcludeOrganizationWriters } from '../src/modules/tombstones/application/use-cases/commands/tombstones/exclude-organization-writers/exclude-organization-writers.use-case.js';
 import { RecordOrganizationDeletion } from '../src/modules/tombstones/application/use-cases/commands/tombstones/record-organization-deletion/record-organization-deletion.use-case.js';
 import { CheckDeletedStripeCheckout } from '../src/modules/tombstones/application/use-cases/queries/tombstones/check-deleted-stripe-checkout/check-deleted-stripe-checkout.use-case.js';
 import { CheckDeletedStripeCustomer } from '../src/modules/tombstones/application/use-cases/queries/tombstones/check-deleted-stripe-customer/check-deleted-stripe-customer.use-case.js';
@@ -406,6 +410,98 @@ describe('deletion of an organization', () => {
     expect((await rowsOf(atelierNordId)).usage_period_counters).toBe(0);
   }, 120_000);
 
+  it('writes no Checkout dispatch, inbox admission or sales request once the tombstone exists', async () => {
+    await expect.poll(() => tombstone(atelierNordId), { timeout: 15_000 }).toBeDefined();
+    const tenant = service().get<TenantTransactionRunner<DatabaseSchema>>(TenantTransactionRunner);
+    const check = service().get(CheckOrganizationDeleted, { strict: false });
+    const tombstones = {
+      isDeleted: (organizationId: string) => check.execute({ organizationId }),
+    };
+    const checkout = new DrizzleCheckoutUnitOfWork(tenant, 'a'.repeat(64), undefined, tombstones);
+    const inbox = new DrizzleStripeWebhookInboxWrites(tenant, tombstones);
+    const sales = new DrizzleSalesRequestUnitOfWork(
+      tenant,
+      { append: () => Promise.reject(new Error('Nothing is published.')) },
+      tombstones,
+    );
+
+    await asBillingIn(atelierNordId, async () => {
+      await expect(
+        checkout.claim({
+          organizationId: atelierNordId,
+          actorId: camilleMartinId,
+          idempotencyKey: 'checkout-after-deletion',
+          plan: 'team',
+        }),
+      ).resolves.toEqual({ status: 'unavailable' });
+      await expect(
+        checkout.saveRequest(atelierNordId, randomUUID(), {
+          organizationId: atelierNordId,
+          providerKey: 'checkout_after_deletion',
+          priceId: 'price_team_fixture',
+          quantity: 3,
+          successUrl: 'https://app.example.test/ok',
+          cancelUrl: 'https://app.example.test/cancel',
+          expiresAt: Math.floor(Date.now() / 1_000) + 7_200,
+        }),
+      ).resolves.toBeNull();
+      // Acknowledged without being recorded.
+      await expect(
+        inbox.enqueue({
+          kind: 'subscription',
+          organizationId: atelierNordId,
+          eventId: 'evt_after_deletion',
+          customerId: 'cus_after_deletion',
+          subscriptionId: 'sub_after_deletion',
+        }),
+      ).resolves.toBe(true);
+      await expect(
+        sales.begin({
+          organizationId: atelierNordId,
+          actorId: camilleMartinId,
+          idempotencyKey: 'sales-after-deletion',
+          body: '{}',
+        }),
+      ).rejects.toThrow();
+    });
+    const rows = await rowsOf(atelierNordId);
+    expect([
+      rows.stripe_checkout_attempts,
+      rows.stripe_webhook_inbox,
+      rows.sales_request_keys,
+      rows.sales_requests,
+    ]).toEqual([0, 0, 0, 0]);
+  });
+
+  it('makes the erasure wait for a writer that passed its tombstone check', async () => {
+    if (migrator === undefined) throw new Error('PostgreSQL did not start.');
+    const tenant = service().get<TenantTransactionRunner<DatabaseSchema>>(TenantTransactionRunner);
+    const exclude = service().get(ExcludeOrganizationWriters, { strict: false });
+    const erasure = new DrizzleOrganizationPaymentsErasure(tenant, (organizationId) =>
+      exclude.execute({ organizationId }),
+    );
+    // A writer holds the shared deletion lock of Atelier Nord in an open transaction.
+    const writer = await migrator.connect();
+    try {
+      await writer.query('begin');
+      await writer.query('select pg_advisory_xact_lock_shared(hashtextextended($1, 0))', [
+        `billing.organization-deletion:${atelierNordId}`,
+      ]);
+      let settled = false;
+      const reading = asBillingIn(atelierNordId, () =>
+        erasure.readDeletionState(atelierNordId),
+      ).finally(() => {
+        settled = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(settled).toBe(false);
+      await writer.query('commit');
+      await expect(reading).resolves.toMatchObject({ kind: 'ready', binding: null });
+    } finally {
+      writer.release();
+    }
+  });
+
   it('answers 503 for the entitlement and the quota status of a deleted organization', async () => {
     const live = await signed(
       'organization-service',
@@ -539,12 +635,12 @@ describe('deletion of an organization', () => {
         ? Promise.reject(new Error('unknown session'))
         : Promise.resolve(answer);
     });
-    const locate = vi.fn<CheckoutProvider['recover']>(() =>
+    const find = vi.fn<CheckoutSessionFinder['find']>(() =>
       Promise.resolve({ status: 'unknown' as const }),
     );
     const ports: DeletionStripe = {
       subscriptions: { cancel, readStatus },
-      checkouts: { locate, read, expire },
+      checkouts: { find, read, expire },
     };
     return { cancel, expire, ports };
   }
@@ -567,8 +663,11 @@ describe('deletion of an organization', () => {
     const sales = service().get(EraseOrganizationSalesRequests, { strict: false });
     const references = service().get(RecordErasedStripeReferences, { strict: false });
     const complete = service().get(CompleteOrganizationErasure, { strict: false });
+    const exclude = service().get(ExcludeOrganizationWriters, { strict: false });
     const cancellation = new CancelDeletedOrganizationSubscription(
-      new DrizzleOrganizationPaymentsErasure(tenant),
+      new DrizzleOrganizationPaymentsErasure(tenant, (organizationId) =>
+        exclude.execute({ organizationId }),
+      ),
       ports,
       { isDeleted: (organizationId) => check.execute({ organizationId }) },
     );

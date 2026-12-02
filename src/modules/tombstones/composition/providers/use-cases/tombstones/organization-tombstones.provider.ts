@@ -8,6 +8,7 @@ import type { FactoryProvider } from '@nestjs/common';
 import { CompleteOrganizationErasure } from '../../../../application/use-cases/commands/erasure/complete-organization-erasure/complete-organization-erasure.use-case.js';
 import { PostponeOrganizationErasure } from '../../../../application/use-cases/commands/erasure/postpone-organization-erasure/postpone-organization-erasure.use-case.js';
 import { RecordErasedStripeReferences } from '../../../../application/use-cases/commands/erasure/record-erased-stripe-references/record-erased-stripe-references.use-case.js';
+import { ExcludeOrganizationWriters } from '../../../../application/use-cases/commands/tombstones/exclude-organization-writers/exclude-organization-writers.use-case.js';
 import { RecordOrganizationDeletion } from '../../../../application/use-cases/commands/tombstones/record-organization-deletion/record-organization-deletion.use-case.js';
 import { ListPendingErasures } from '../../../../application/use-cases/queries/erasure/list-pending-erasures/list-pending-erasures.use-case.js';
 import { CheckDeletedStripeCheckout } from '../../../../application/use-cases/queries/tombstones/check-deleted-stripe-checkout/check-deleted-stripe-checkout.use-case.js';
@@ -38,6 +39,17 @@ export const checkOrganizationDeletedProvider: FactoryProvider<CheckOrganization
     system: SystemTransactionRunner<DatabaseSchema>,
   ): CheckOrganizationDeleted =>
     new CheckOrganizationDeleted(new DrizzleOrganizationTombstoneRepository(tenant, system)),
+};
+
+/** The exclusive fence the erasure takes before reading what remains of an organization. */
+export const excludeOrganizationWritersProvider: FactoryProvider<ExcludeOrganizationWriters> = {
+  provide: ExcludeOrganizationWriters,
+  inject: runners,
+  useFactory: (
+    tenant: TenantTransactionRunner<DatabaseSchema>,
+    system: SystemTransactionRunner<DatabaseSchema>,
+  ): ExcludeOrganizationWriters =>
+    new ExcludeOrganizationWriters(new DrizzleOrganizationTombstoneRepository(tenant, system)),
 };
 
 /** The lookup of Stripe deliveries for the customers of deleted organizations. */

@@ -4,12 +4,13 @@ import type { FactoryProvider } from '@nestjs/common';
 
 import type { AppConfig } from '../../../../../../config/app-config.js';
 import { CheckOrganizationDeleted } from '../../../../../tombstones/public/tombstones/check-organization-deleted.js';
+import { ExcludeOrganizationWriters } from '../../../../../tombstones/public/tombstones/exclude-organization-writers.js';
 import { CancelDeletedOrganizationSubscription } from '../../../../application/use-cases/commands/erasure/cancel-deleted-organization-subscription/cancel-deleted-organization-subscription.use-case.js';
 import { EraseOrganizationPayments } from '../../../../application/use-cases/commands/erasure/erase-organization-payments/erase-organization-payments.use-case.js';
 import type { DeletionStripe } from '../../../../application/models/erasure/deletion-stripe.model.js';
 import {
-  createStripeCheckoutProvider,
   createStripeCheckoutSessionExpirer,
+  createStripeCheckoutSessionFinder,
   createStripeCheckoutSessionReader,
 } from '../../../../infrastructure/adapters/stripe/stripe-checkout-provider.adapter.js';
 import { createStripeSubscriptionCancellationProvider } from '../../../../infrastructure/adapters/stripe/stripe-subscription-mutation.adapter.js';
@@ -17,13 +18,13 @@ import { DrizzleOrganizationPaymentsErasure } from '../../../../infrastructure/p
 
 /** The Stripe operations of a deletion with the configured key and mode. */
 function deletionStripe(key: string, liveMode: boolean): DeletionStripe {
-  const checkout = createStripeCheckoutProvider(key, liveMode);
+  const finder = createStripeCheckoutSessionFinder(key, liveMode);
   const sessions = createStripeCheckoutSessionReader(key, liveMode);
   const expirer = createStripeCheckoutSessionExpirer(key);
   return {
     subscriptions: createStripeSubscriptionCancellationProvider(key, liveMode),
     checkouts: {
-      locate: (target) => checkout.recover(target),
+      find: (target) => finder.find(target),
       read: (sessionId) => sessions.retrieve(sessionId),
       expire: (sessionId, idempotencyKey) => expirer.expire(sessionId, idempotencyKey),
     },
@@ -37,15 +38,18 @@ function deletionStripe(key: string, liveMode: boolean): DeletionStripe {
 export const cancelDeletedOrganizationSubscriptionProvider: FactoryProvider<CancelDeletedOrganizationSubscription> =
   {
     provide: CancelDeletedOrganizationSubscription,
-    inject: [CONFIG, TenantTransactionRunner, CheckOrganizationDeleted],
+    inject: [CONFIG, TenantTransactionRunner, CheckOrganizationDeleted, ExcludeOrganizationWriters],
     useFactory: (
       config: AppConfig,
       tenant: TenantTransactionRunner<DatabaseSchema>,
       deleted: CheckOrganizationDeleted,
+      exclude: ExcludeOrganizationWriters,
     ): CancelDeletedOrganizationSubscription => {
       const key = config.BILLING_STRIPE_API_KEY;
       return new CancelDeletedOrganizationSubscription(
-        new DrizzleOrganizationPaymentsErasure(tenant),
+        new DrizzleOrganizationPaymentsErasure(tenant, (organizationId) =>
+          exclude.execute({ organizationId }),
+        ),
         key === undefined
           ? null
           : deletionStripe(key, config.BILLING_STRIPE_WEBHOOK_MODE === 'live'),
@@ -57,12 +61,16 @@ export const cancelDeletedOrganizationSubscriptionProvider: FactoryProvider<Canc
 /** Binds the batched erasure of the Payments rows of a deleted organization. */
 export const eraseOrganizationPaymentsProvider: FactoryProvider<EraseOrganizationPayments> = {
   provide: EraseOrganizationPayments,
-  inject: [TenantTransactionRunner, CheckOrganizationDeleted],
+  inject: [TenantTransactionRunner, CheckOrganizationDeleted, ExcludeOrganizationWriters],
   useFactory: (
     tenant: TenantTransactionRunner<DatabaseSchema>,
     deleted: CheckOrganizationDeleted,
+    exclude: ExcludeOrganizationWriters,
   ): EraseOrganizationPayments =>
-    new EraseOrganizationPayments(new DrizzleOrganizationPaymentsErasure(tenant), {
-      isDeleted: (organizationId) => deleted.execute({ organizationId }),
-    }),
+    new EraseOrganizationPayments(
+      new DrizzleOrganizationPaymentsErasure(tenant, (organizationId) =>
+        exclude.execute({ organizationId }),
+      ),
+      { isDeleted: (organizationId) => deleted.execute({ organizationId }) },
+    ),
 };

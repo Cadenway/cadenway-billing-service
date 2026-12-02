@@ -3,8 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { StripeCheckoutSession } from '../../../../models/checkout/stripe-checkout-session.model.js';
 import type { DeletionStripe } from '../../../../models/erasure/deletion-stripe.model.js';
 import type { OpenCheckout } from '../../../../models/erasure/open-checkout.model.js';
-import type { CheckoutProvider } from '../../../../ports/outbound/providers/checkout/checkout-provider.port.js';
 import type { CheckoutSessionExpirer } from '../../../../ports/outbound/providers/checkout/checkout-session-expirer.port.js';
+import type { CheckoutSessionFinder } from '../../../../ports/outbound/providers/checkout/checkout-session-finder.port.js';
 import type { StripeCheckoutSessionReader } from '../../../../ports/outbound/providers/checkout/stripe-checkout-session-reader.port.js';
 import type { SubscriptionCancellationProvider } from '../../../../ports/outbound/providers/subscriptions/subscription-cancellation-provider.port.js';
 import type { OrganizationPaymentsErasure } from '../../../../ports/outbound/transactions/erasure/organization-payments-erasure.port.js';
@@ -60,7 +60,7 @@ function stripe(options: {
   readonly status?: string | Error;
   readonly sessions?: readonly StripeCheckoutSession[];
   readonly expire?: Awaited<ReturnType<CheckoutSessionExpirer['expire']>>;
-  readonly located?: Awaited<ReturnType<CheckoutProvider['recover']>>;
+  readonly found?: Awaited<ReturnType<CheckoutSessionFinder['find']>>;
 }) {
   const sessions = [...(options.sessions ?? [])];
   const status = options.status ?? 'canceled';
@@ -71,8 +71,8 @@ function stripe(options: {
     readStatus: vi.fn<SubscriptionCancellationProvider['readStatus']>(() =>
       status instanceof Error ? Promise.reject(status) : Promise.resolve(status),
     ),
-    locate: vi.fn<CheckoutProvider['recover']>(() =>
-      Promise.resolve(options.located ?? { status: 'unknown' }),
+    find: vi.fn<CheckoutSessionFinder['find']>(() =>
+      Promise.resolve(options.found ?? { status: 'unknown' }),
     ),
     read: vi.fn<StripeCheckoutSessionReader['retrieve']>(() =>
       Promise.resolve(
@@ -85,7 +85,7 @@ function stripe(options: {
   };
   const ports: DeletionStripe = {
     subscriptions: { cancel: provider.cancel, readStatus: provider.readStatus },
-    checkouts: { locate: provider.locate, read: provider.read, expire: provider.expire },
+    checkouts: { find: provider.find, read: provider.read, expire: provider.expire },
   };
   return { provider, ports };
 }
@@ -168,14 +168,14 @@ describe('CancelDeletedOrganizationSubscription', () => {
       expiresAt: Math.floor(now.getTime() / 1_000) + 3_600,
     };
     const { provider, ports } = stripe({
-      located: { status: 'terminal', sessionId: 'cs_test_atelier' },
+      found: { status: 'found', sessionId: 'cs_test_atelier' },
       sessions: [expired],
     });
     const result = await cancellation(
       ready(null, [{ providerKey: 'checkout_atelier_nord', sessionId: null, target }]),
       ports,
     ).execute({ organizationId: atelierNordId, erasureKey });
-    expect(provider.locate).toHaveBeenCalledExactlyOnceWith(target);
+    expect(provider.find).toHaveBeenCalledExactlyOnceWith(target);
     expect(result).toEqual({
       status: 'cancelled',
       customerId: null,
@@ -197,17 +197,60 @@ describe('CancelDeletedOrganizationSubscription', () => {
         { providerKey: 'checkout_atelier_nord', sessionId: null, target: { ...target, expiresAt } },
       ]);
     const nowSeconds = Math.floor(now.getTime() / 1_000);
+    const absent = { status: 'absent' } as const;
     await expect(
-      cancellation(state(nowSeconds - 3_600), stripe({}).ports).execute({
+      cancellation(state(nowSeconds - 3_600), stripe({ found: absent }).ports).execute({
         organizationId: atelierNordId,
         erasureKey,
       }),
     ).resolves.toMatchObject({ status: 'cancelled' });
+    // Within five minutes of the expiry, or before it, a session could still exist.
+    for (const expiresAt of [nowSeconds - 240, nowSeconds + 60]) {
+      await expect(
+        cancellation(state(expiresAt), stripe({ found: absent }).ports).execute({
+          organizationId: atelierNordId,
+          erasureKey,
+        }),
+      ).resolves.toMatchObject({ status: 'deferred' });
+    }
+  });
+
+  it('never treats a failed or inconclusive Checkout lookup as no session, however old', async () => {
+    const target = {
+      organizationId: atelierNordId,
+      providerKey: 'checkout_atelier_nord',
+      providerStartedAt: new Date('2026-12-01T07:00:00Z'),
+      sessionId: null,
+      priceId: 'price_team_month',
+      quantity: 3,
+      expiresAt: Math.floor(now.getTime() / 1_000) - 30 * 24 * 3_600,
+    };
+    const open = [{ providerKey: 'checkout_atelier_nord', sessionId: null, target }];
+    const unknown = stripe({ found: { status: 'unknown' } });
     await expect(
-      cancellation(state(nowSeconds + 60), stripe({}).ports).execute({
+      cancellation(ready(null, open), unknown.ports).execute({
         organizationId: atelierNordId,
         erasureKey,
       }),
+    ).resolves.toEqual({
+      status: 'deferred',
+      customerId: null,
+      checkouts: [{ providerKey: 'checkout_atelier_nord', sessionId: null }],
+    });
+    const failing = stripe({});
+    failing.provider.find.mockRejectedValue(new Error('Stripe unavailable'));
+    await expect(
+      cancellation(ready(null, open), failing.ports).execute({
+        organizationId: atelierNordId,
+        erasureKey,
+      }),
+    ).resolves.toMatchObject({ status: 'deferred' });
+    // A reservation of an earlier binary, without what locates its session, waits too.
+    await expect(
+      cancellation(
+        ready(null, [{ providerKey: 'checkout_atelier_nord', sessionId: null, target: null }]),
+        stripe({ found: { status: 'absent' } }).ports,
+      ).execute({ organizationId: atelierNordId, erasureKey }),
     ).resolves.toMatchObject({ status: 'deferred' });
   });
 

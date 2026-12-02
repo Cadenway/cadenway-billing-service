@@ -43,7 +43,9 @@ export const admitStripeWebhookProvider: FactoryProvider<AdmitStripeWebhook> = {
     deletedCheckout: CheckDeletedStripeCheckout,
   ) => {
     const secrets = config.BILLING_STRIPE_WEBHOOK_SECRETS;
-    const inbox = new DrizzleStripeWebhookInboxWrites(tenant);
+    const inbox = new DrizzleStripeWebhookInboxWrites(tenant, {
+      isDeleted: (organizationId) => deleted.execute({ organizationId }),
+    });
     return new AdmitStripeWebhook(
       secrets === undefined
         ? () => ({ kind: 'unavailable' })

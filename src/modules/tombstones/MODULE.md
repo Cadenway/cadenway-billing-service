@@ -15,6 +15,7 @@ drives the erasure and each module erases its own tables.
 | `tombstones.module`                               | `payments`, `usage`, `sales`, `erasure` |
 | `public/tombstones/check-organization-deleted`    | `payments`, `usage`, `sales`            |
 | `public/tombstones/check-deleted-stripe-customer` | `payments`                              |
+| `public/tombstones/exclude-organization-writers`  | `payments`                              |
 | `public/tombstones/check-deleted-stripe-checkout` | `payments`                              |
 | `public/erasure/list-pending-erasures`            | `erasure`                               |
 | `public/erasure/record-erased-stripe-references`  | `erasure`                               |
@@ -68,7 +69,9 @@ nothing during the grace period (`asyncapi/organization-service.yaml`, `x-consum
 - The tombstone is written under an exclusive per-organization advisory lock, and
   `check-organization-deleted` takes the same lock shared in the caller's tenant transaction. A
   writer that checks it before writing either commits before the tombstone, so the erasure removes
-  what it wrote, or sees the tombstone: nothing recreates rows of a deleted organization.
+  what it wrote, or sees the tombstone: nothing recreates rows of a deleted organization. The
+  Payments erasure takes the same lock exclusively (`exclude-organization-writers`) before it
+  reads the Checkout reservations and the binding, so no writer that passed its check is in flight.
 - Recovery starts only once the consumer is registered, so a deletion committed during a scan
   reaches Billing as an event. The cursor is stored after each recorded page; the end of the
   export keeps the cursor of its last page, which the next pass reads again. A cursor

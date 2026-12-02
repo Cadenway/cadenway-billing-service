@@ -9,6 +9,7 @@ import type { FactoryProvider } from '@nestjs/common';
 
 import type { AppConfig } from '../../../../../../config/app-config.js';
 import { GetSubscriptionSummary } from '../../../../../payments/public/subscriptions/get-subscription-summary.js';
+import { CheckOrganizationDeleted } from '../../../../../tombstones/public/tombstones/check-organization-deleted.js';
 import { GetMeasuredUsage } from '../../../../../usage/public/usage/get-measured-usage.js';
 import { EraseSalesRequests } from '../../../../application/use-cases/commands/requests/erase-sales-requests/erase-sales-requests.use-case.js';
 import { SubmitSalesRequest } from '../../../../application/use-cases/commands/requests/submit-sales-request/submit-sales-request.use-case.js';
@@ -21,13 +22,21 @@ import { DrizzleSalesRequestUnitOfWork } from '../../../../infrastructure/persis
 /** Enables sales requests with Identity, the committed plan and the measured seats. */
 export const submitSalesRequestProvider: FactoryProvider<SubmitSalesRequest | null> = {
   provide: SubmitSalesRequest,
-  inject: [CONFIG, TenantTransactionRunner, OutboxWriter, GetSubscriptionSummary, GetMeasuredUsage],
+  inject: [
+    CONFIG,
+    TenantTransactionRunner,
+    OutboxWriter,
+    GetSubscriptionSummary,
+    GetMeasuredUsage,
+    CheckOrganizationDeleted,
+  ],
   useFactory: async (
     config: AppConfig,
     tenant: TenantTransactionRunner<DatabaseSchema>,
     writer: OutboxWriter,
     summary: GetSubscriptionSummary,
     usage: GetMeasuredUsage,
+    deleted: CheckOrganizationDeleted,
   ): Promise<SubmitSalesRequest | null> => {
     if (!config.BILLING_SALES_REQUESTS_ENABLED) return null;
     const { IDENTITY_SERVICE_URL: baseUrl, INTERNAL_TOKEN_PRIVATE_JWK: privateJwk } = config;
@@ -36,7 +45,9 @@ export const submitSalesRequestProvider: FactoryProvider<SubmitSalesRequest | nu
     }
     const signer = await InternalTokenSigner.create({ issuer: 'billing-service', privateJwk });
     return new SubmitSalesRequest(
-      new DrizzleSalesRequestUnitOfWork(tenant, new SalesRequestOutbox(writer)),
+      new DrizzleSalesRequestUnitOfWork(tenant, new SalesRequestOutbox(writer), {
+        isDeleted: (organizationId) => deleted.execute({ organizationId }),
+      }),
       createIdentityVerifiedEmailReader(
         new InternalHttpClient({ service: 'identity-service', baseUrl, signer }),
       ),

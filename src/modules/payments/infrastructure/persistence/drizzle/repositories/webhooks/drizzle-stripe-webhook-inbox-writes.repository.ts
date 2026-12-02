@@ -7,6 +7,7 @@ import {
 
 import type { StripeWebhookDelivery } from '../../../../../application/models/webhooks/stripe-webhook-delivery.model.js';
 import type { StripeWebhookLease } from '../../../../../application/models/webhooks/stripe-webhook-lease.model.js';
+import type { DeletedOrganizationReader } from '../../../../../application/ports/outbound/billing/tombstones/deleted-organization-reader.port.js';
 import type { StripeWebhookInbox } from '../../../../../application/ports/outbound/persistence/webhooks/stripe-webhook-inbox.port.js';
 
 /** Persists admitted Stripe identities and fences the completion of their leases. */
@@ -15,16 +16,24 @@ export class DrizzleStripeWebhookInboxWrites implements Pick<
   'enqueue' | 'finish'
 > {
   // #region Constructor
-  /** Binds every write to the service's tenant transaction runner. */
-  public constructor(private readonly tenant: TenantTransactionRunner<DatabaseSchema>) {}
+  /** Binds every write to the service's tenant transaction runner and the tombstones. */
+  public constructor(
+    private readonly tenant: TenantTransactionRunner<DatabaseSchema>,
+    private readonly tombstones?: Pick<DeletedOrganizationReader, 'isDeleted'>,
+  ) {}
   // #endregion
 
   // #region Methods
-  /** An existing event is accepted only when every stored identity matches the same tenant. */
+  /**
+   * An existing event is accepted only when every stored identity matches the same tenant. A
+   * delivery of a deleted organization is accepted without being recorded: the check holds the
+   * shared deletion lock in this transaction, so nothing is admitted once the tombstone exists.
+   */
   public async enqueue(delivery: StripeWebhookDelivery): Promise<boolean> {
     assertNoActiveTransaction();
     return this.tenant.run(async (scope) => {
       this.assertTenant(scope, delivery.organizationId);
+      if ((await this.tombstones?.isDeleted(delivery.organizationId)) === true) return true;
       const sessionId = delivery.kind === 'checkout' ? delivery.sessionId : null;
       const customerId = delivery.kind === 'subscription' ? delivery.customerId : null;
       const subscriptionId = delivery.kind === 'subscription' ? delivery.subscriptionId : null;

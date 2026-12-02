@@ -113,14 +113,17 @@ export class CancelDeletedOrganizationSubscription {
     let sessionId = checkout.sessionId;
     if (sessionId === null) {
       if (checkout.target === null) return { status: 'uncertain', sessionId: null };
-      const located = await stripe.checkouts.locate(checkout.target);
-      if (located.status === 'unknown') {
+      const found = await stripe.checkouts.find(checkout.target);
+      if (found.status !== 'found') {
+        if (found.status === 'unknown') return { status: 'uncertain', sessionId: null };
+        // Only Stripe's complete answer that no session exists, once none could still be
+        // created or completed, closes the reservation; anything else waits.
         const expiresAt = checkout.target.expiresAt;
         const closed =
           expiresAt !== undefined && expiresAt * 1_000 + expiryMarginMs < this.now().getTime();
         return { status: closed ? 'ended' : 'uncertain', sessionId: null };
       }
-      sessionId = located.sessionId;
+      sessionId = found.sessionId;
     }
     let session = await stripe.checkouts.read(sessionId);
     if (session.status === 'pending') {

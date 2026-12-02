@@ -139,8 +139,10 @@ None. The Tombstones module consumes `organization.deleted.v1`; Payments checks 
 ## Invariants
 
 - Deletion of an organization: `CancelDeletedOrganizationSubscription` first ends every Checkout
-  reservation sent to Stripe and not resolved: it locates its session when the id was never
-  committed (a reservation Stripe cannot find is closed only once its absolute expiry has passed),
+  reservation sent to Stripe and not resolved: it finds its session when the id was never
+  committed; only Stripe's complete answer that no session exists in the reservation's creation
+  window, once its absolute expiry plus five minutes has passed, closes it, and any error,
+  timeout, malformed, ambiguous or partial answer defers the deletion and erases nothing. It
   expires an open session (`checkout.sessions.expire`) and reads it again, so a session that
   completed meanwhile yields its subscription. It then cancels at once the bound subscription and
   every such Checkout subscription (`prorate: false`, `invoice_now: false`: no proration credit,
@@ -159,7 +161,10 @@ None. The Tombstones module consumes `organization.deleted.v1`; Payments checks 
   receipts, the idempotency records, then the binding, the record and the snapshot.
 - A deleted organization reads no entitlement (`GetBillingEntitlement` rejects, so the
   entitlement, usage and quota status routes answer `503 billing.unavailable`), migrates no Free
-  limits and reserves no mutation. A Stripe delivery for it, through its binding, its Checkout
+  limits, reserves no mutation, claims or dispatches no Checkout (the tombstone is checked in the
+  claim and in the transaction that commits each request before it is sent to Stripe) and admits
+  no inbox delivery (checked in the inbox write transaction). Each check holds the shared deletion
+  lock that the erasure takes exclusively before reading the reservations and the binding. A Stripe delivery for it, through its binding, its Checkout
   reservation, the inbox or, once its rows are erased, the customer or the Checkout (client
   reference or session) kept on its tombstone, is acknowledged (204 or settled) and ignored;
   Checkout settlement settles nothing for it.
