@@ -24,10 +24,12 @@ import type { NextFunction, Request, Response } from 'express';
 import { appConfigSchema } from './config/app-config.js';
 import type { AppConfig } from './config/app-config.js';
 import { configureBillingReadCache } from './infrastructure/http/billing-read-cache.js';
+import { ErasureModule } from './modules/erasure/erasure.module.js';
 import { PaymentsModule } from './modules/payments/payments.module.js';
 import { PlansModule } from './modules/plans/plans.module.js';
 import { PlatformModule } from './modules/platform/platform.module.js';
 import { SalesModule } from './modules/sales/sales.module.js';
+import { TombstonesModule } from './modules/tombstones/tombstones.module.js';
 import { UsageModule } from './modules/usage/usage.module.js';
 
 /**
@@ -103,6 +105,8 @@ import { UsageModule } from './modules/usage/usage.module.js';
     PlansModule,
     UsageModule,
     SalesModule,
+    TombstonesModule,
+    ErasureModule,
   ],
 })
 export class AppModule {}

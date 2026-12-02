@@ -145,8 +145,11 @@ const paymentsTables = [
 /** Tenant-scoped tables of the sales module. */
 const salesTables = ['sales_request_keys', 'sales_requests'] as const;
 
+/** Tables of the tombstones module; the recovery cursor carries no organization. */
+const tombstonesTables = ['organization_deletion_recovery', 'organization_tombstones'] as const;
+
 /** Migrations applied on a clean or upgraded database. */
-const migrationCount = 23;
+const migrationCount = 24;
 const stripeFixtureKey = 'whsec_fixture';
 const stripeTeamPrice = 'price_team_fixture';
 
@@ -708,10 +711,12 @@ describe('billing-service wiring', () => {
     );
 
     expect(tables.rows).toEqual(
-      [...platformTables, ...salesTables, ...paymentsTables, ...usageTables].map((tablename) => ({
-        tablename,
-        tableowner: 'billing_migrator',
-      })),
+      [...platformTables, ...tombstonesTables, ...salesTables, ...paymentsTables, ...usageTables]
+        .sort()
+        .map((tablename) => ({
+          tablename,
+          tableowner: 'billing_migrator',
+        })),
     );
     expect(journal.rows).toEqual([{ applied: migrationCount }]);
   });
@@ -855,11 +860,18 @@ describe('billing-service wiring', () => {
               cross join (values ('select'), ('insert'), ('update'), ('delete')) as privileges(name)
              where has_table_privilege(current_user, tables.name, privileges.name)
           `,
-              [[...usageTables, ...salesTables, ...paymentsTables]],
+              [[...usageTables, ...salesTables, ...paymentsTables, ...tombstonesTables]],
             )
           ).rows,
         ).toEqual([
-          { allowed: 4 * (usageTables.length + salesTables.length + paymentsTables.length) },
+          {
+            allowed:
+              4 *
+              (usageTables.length +
+                salesTables.length +
+                paymentsTables.length +
+                tombstonesTables.length),
+          },
         ]);
         await expect(
           application.query('create table upgrade_probe (id integer)'),
@@ -896,6 +908,12 @@ describe('billing-service wiring', () => {
     expect(tables.rows).toEqual([
       { relname: 'event_versions', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'idempotency_keys', relrowsecurity: true, relforcerowsecurity: true },
+      {
+        relname: 'organization_deletion_recovery',
+        relrowsecurity: false,
+        relforcerowsecurity: false,
+      },
+      { relname: 'organization_tombstones', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'outbox_events', relrowsecurity: true, relforcerowsecurity: true },
       { relname: 'processed_events', relrowsecurity: false, relforcerowsecurity: false },
       ...[...salesTables, ...paymentsTables].map((relname) => ({
@@ -914,6 +932,14 @@ describe('billing-service wiring', () => {
     const expectedPolicies = [
       { tablename: 'event_versions', policyname: 'event_versions_organization_isolation' },
       { tablename: 'idempotency_keys', policyname: 'idempotency_keys_organization_isolation' },
+      {
+        tablename: 'organization_tombstones',
+        policyname: 'organization_tombstones_tenant_isolation',
+      },
+      {
+        tablename: 'organization_tombstones',
+        policyname: 'organization_tombstones_system_select',
+      },
       { tablename: 'outbox_events', policyname: 'outbox_events_organization_isolation' },
       ...[...salesTables, ...paymentsTables].map((tablename) => ({
         tablename,

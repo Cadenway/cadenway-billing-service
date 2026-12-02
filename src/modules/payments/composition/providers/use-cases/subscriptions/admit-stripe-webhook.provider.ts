@@ -7,6 +7,8 @@ import {
 import type { FactoryProvider } from '@nestjs/common';
 
 import type { AppConfig } from '../../../../../../config/app-config.js';
+import { CheckDeletedStripeCustomer } from '../../../../../tombstones/public/tombstones/check-deleted-stripe-customer.js';
+import { CheckOrganizationDeleted } from '../../../../../tombstones/public/tombstones/check-organization-deleted.js';
 import { ReconcileStripeCheckout } from '../../../../application/use-cases/commands/checkout/reconcile-stripe-checkout/reconcile-stripe-checkout.use-case.js';
 import { AdmitStripeWebhook } from '../../../../application/use-cases/commands/subscriptions/admit-stripe-webhook/admit-stripe-webhook.use-case.js';
 import { ReconcileStripeSubscription } from '../../../../application/use-cases/commands/subscriptions/reconcile-stripe-subscription/reconcile-stripe-subscription.use-case.js';
@@ -25,6 +27,8 @@ export const admitStripeWebhookProvider: FactoryProvider<AdmitStripeWebhook> = {
     TenantTransactionRunner,
     ReconcileStripeSubscription,
     ReconcileStripeCheckout,
+    CheckOrganizationDeleted,
+    CheckDeletedStripeCustomer,
   ],
   useFactory: (
     config: AppConfig,
@@ -32,6 +36,8 @@ export const admitStripeWebhookProvider: FactoryProvider<AdmitStripeWebhook> = {
     tenant: TenantTransactionRunner<DatabaseSchema>,
     reconciliation: ReconcileStripeSubscription | null,
     checkout: ReconcileStripeCheckout | null,
+    deleted: CheckOrganizationDeleted,
+    deletedCustomer: CheckDeletedStripeCustomer,
   ) => {
     const secrets = config.BILLING_STRIPE_WEBHOOK_SECRETS;
     const inbox = new DrizzleStripeWebhookInboxWrites(tenant);
@@ -52,6 +58,12 @@ export const admitStripeWebhookProvider: FactoryProvider<AdmitStripeWebhook> = {
               runStripeBillingScope(delivery.organizationId, () => inbox.enqueue(delivery)),
           }
         : null,
+      {
+        isDeleted: (organizationId) =>
+          runStripeBillingScope(organizationId, () => deleted.execute({ organizationId })),
+        isStripeCustomerDeleted: (customerId) =>
+          runStripeBillingScope(null, () => deletedCustomer.execute({ customerId })),
+      },
     );
   },
 };

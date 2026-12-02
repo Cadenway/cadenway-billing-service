@@ -7,6 +7,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import type { UsageRebuildBrokerProgress } from '../../../../../application/models/rebuild/usage-rebuild-broker-progress.model.js';
 import type { UsageRebuildCandidate } from '../../../../../application/models/rebuild/usage-rebuild-candidate.model.js';
+import type { DeletedOrganizationReader } from '../../../../../application/ports/outbound/billing/tombstones/deleted-organization-reader.port.js';
 import type { ReadUsagePlan } from '../../../../../application/ports/outbound/persistence/usage/read-usage-plan.port.js';
 import type { UsageRebuildTransaction } from '../../../../../application/ports/outbound/transactions/rebuild/usage-rebuild-transaction.port.js';
 import type { UsageRebuildUnitOfWork } from '../../../../../application/ports/outbound/transactions/rebuild/usage-rebuild-unit-of-work.port.js';
@@ -38,6 +39,7 @@ export class DrizzleUsageRebuildUnitOfWork implements UsageRebuildUnitOfWork {
       ) => Promise<void>;
       readonly readPlan: ReadUsagePlan['read'];
     },
+    private readonly tombstones?: DeletedOrganizationReader,
   ) {}
   // #endregion
 
@@ -97,6 +99,10 @@ export class DrizzleUsageRebuildUnitOfWork implements UsageRebuildUnitOfWork {
       return work({
         lockOrganization: async () => {
           if (locked) throw new Error('The usage organization is already locked.');
+          // A deleted organization is never enrolled again nor rebuilt: its rows stay erased.
+          if ((await this.tombstones?.isDeleted(organizationId)) === true) {
+            throw new Error('The usage organization is deleted.');
+          }
           await scope.db
             .insert(usageOrganizations)
             .values({ organizationId })

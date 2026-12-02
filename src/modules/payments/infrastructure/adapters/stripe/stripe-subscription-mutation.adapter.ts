@@ -2,6 +2,7 @@ import { assertNoActiveTransaction } from '@cadenway/nest-common/database';
 import Stripe from 'stripe';
 import { z } from 'zod';
 
+import type { SubscriptionCancellationProvider } from '../../../application/ports/outbound/providers/subscriptions/subscription-cancellation-provider.port.js';
 import type { SubscriptionMutationProvider } from '../../../application/ports/outbound/providers/subscriptions/subscription-mutation-provider.port.js';
 import type { ObservedSubscription } from '../../../domain/value-objects/subscriptions/observed-subscription.value-object.js';
 import type { SubscriptionMutation } from '../../../domain/value-objects/subscriptions/subscription-mutation.value-object.js';
@@ -244,6 +245,74 @@ export function createStripeSubscriptionMutationProvider(
       const limit = deadline ?? new Date(now() + minimumLeaseLeftMs + mutationTimeoutMs);
       const current = await readSubscription(subscriptionId, limit);
       return toObserved(current);
+    },
+  };
+}
+
+/**
+ * Cancels the subscription of a deleted organization at once with the same client policies as the
+ * mutations: `prorate: false` credits nothing for the unused period and `invoice_now: false`
+ * issues no final invoice, so nothing is refunded or charged, and the customer and its invoices
+ * stay at Stripe. The idempotency key is `<providerKey>:cancel-now`.
+ */
+export function createStripeSubscriptionCancellationProvider(
+  apiKey: string,
+  liveMode: boolean,
+  now: () => number = Date.now,
+): SubscriptionCancellationProvider {
+  const stripe = new Stripe(apiKey, {
+    timeout: mutationTimeoutMs,
+    maxNetworkRetries: 0,
+    httpClient: noRetryHttpClient(),
+    telemetry: false,
+  });
+
+  const call = async <T>(deadline: Date, request: () => Promise<T>): Promise<T> => {
+    if (deadline.getTime() - now() < minimumLeaseLeftMs) throw new UncertainOutcome();
+    try {
+      return await request();
+    } catch (error: unknown) {
+      if (isDefiniteRefusal(error)) throw new RefusedRequest();
+      throw new UncertainOutcome();
+    }
+  };
+
+  return {
+    async cancel({ subscriptionId, providerKey, deadline }) {
+      assertNoActiveTransaction();
+      if (!subscriptionIdPattern.test(subscriptionId) || !/^[!-~]{1,200}$/u.test(providerKey)) {
+        return 'refused';
+      }
+      try {
+        await call(deadline, () =>
+          stripe.subscriptions.cancel(
+            subscriptionId,
+            { prorate: false, invoice_now: false },
+            { idempotencyKey: `${providerKey}:cancel-now` },
+          ),
+        );
+        return 'applied';
+      } catch (error: unknown) {
+        return error instanceof RefusedRequest ? 'refused' : 'uncertain';
+      }
+    },
+
+    async readStatus(subscriptionId, deadline) {
+      assertNoActiveTransaction();
+      if (!subscriptionIdPattern.test(subscriptionId)) throw new RefusedRequest();
+      const response: unknown = await call(deadline, () =>
+        stripe.subscriptions.retrieve(subscriptionId),
+      );
+      const decoded = z
+        .object({
+          object: z.literal('subscription'),
+          id: z.literal(subscriptionId),
+          livemode: z.literal(liveMode),
+          status: z.string().min(1).max(64),
+        })
+        .safeParse(response);
+      if (!decoded.success) throw new UncertainOutcome();
+      return decoded.data.status;
     },
   };
 }

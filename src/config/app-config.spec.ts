@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 
@@ -41,6 +42,7 @@ describe('appConfigSchema', () => {
       BILLING_SEAT_DECREASE_ENABLED: false,
       BILLING_SALES_REQUESTS_ENABLED: false,
       BILLING_NEW_FREE_LIMITS_ENABLED: false,
+      BILLING_ORGANIZATION_DELETION_ENABLED: false,
       BILLING_WEB_BILLING_PATH: '/organization/billing',
       INTERNAL_TOKEN_AUDIENCE: 'billing-service',
       INTERNAL_TOKEN_TRUSTED_ISSUERS: {
@@ -190,6 +192,23 @@ describe('appConfigSchema', () => {
     expect(() => loadConfig(appConfigSchema, enabled)).toThrow(
       /ORGANIZATION_SERVICE_URL[\s\S]*STORAGE_SERVICE_URL[\s\S]*INTERNAL_TOKEN_PRIVATE_JWK/u,
     );
+  });
+
+  it('requires the organization origin and the signing key to recover deleted organizations', () => {
+    const enabled = { ...complete, BILLING_ORGANIZATION_DELETION_ENABLED: 'true' };
+    expect(() => loadConfig(appConfigSchema, enabled)).toThrow(
+      /ORGANIZATION_SERVICE_URL[\s\S]*INTERNAL_TOKEN_PRIVATE_JWK/u,
+    );
+    expect(
+      loadConfig(appConfigSchema, {
+        ...enabled,
+        ORGANIZATION_SERVICE_URL: 'http://organization-service:3011',
+        INTERNAL_TOKEN_PRIVATE_JWK: JSON.stringify({
+          ...generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' }),
+          kid: 'billing-fixture',
+        }),
+      }),
+    ).toMatchObject({ BILLING_ORGANIZATION_DELETION_ENABLED: true });
   });
 
   it('requires settlement before enabling a verified return to Free', () => {

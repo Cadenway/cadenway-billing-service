@@ -15,6 +15,7 @@ import type { MutationClaim } from '../../../../../application/models/subscripti
 import type { MutationRequest } from '../../../../../application/models/subscriptions/mutation-request.model.js';
 import type { MutationReservation } from '../../../../../application/models/subscriptions/mutation-reservation.model.js';
 import type { MutationResponse } from '../../../../../application/models/subscriptions/mutation-response.model.js';
+import type { DeletedOrganizationReader } from '../../../../../application/ports/outbound/billing/tombstones/deleted-organization-reader.port.js';
 import type { SubscriptionMutationUnitOfWork } from '../../../../../application/ports/outbound/transactions/subscriptions/subscription-mutation-unit-of-work.port.js';
 import type { RecordSync } from '../../../../../domain/policies/subscriptions/subscription-record-sync.policy.js';
 import { effectiveTeamSeatLimit } from '../../../../../domain/policies/subscriptions/stripe-subscription.policy.js';
@@ -66,7 +67,11 @@ function digest(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
-/** Serializes subscription mutations per organization on the subscription record row. */
+/**
+ * Serializes subscription mutations per organization on the subscription record row. A deleted
+ * organization reserves nothing: its tombstone, checked in the reservation transaction, leaves the
+ * record to the cancellation and erasure of the deletion.
+ */
 export class DrizzleSubscriptionMutationUnitOfWork implements SubscriptionMutationUnitOfWork {
   // #region Constructor
   /** Binds tenant and system runners, the legacy baseline, the quota fence and the v2 outbox. */
@@ -78,6 +83,7 @@ export class DrizzleSubscriptionMutationUnitOfWork implements SubscriptionMutati
     private readonly fence: StripeEntitlementFence,
     private readonly outbox: Pick<SubscriptionRecordOutbox, 'append'>,
     private readonly heldFreeSeats?: number,
+    private readonly tombstones?: Pick<DeletedOrganizationReader, 'isDeleted'>,
   ) {}
   // #endregion
 
@@ -106,6 +112,7 @@ export class DrizzleSubscriptionMutationUnitOfWork implements SubscriptionMutati
     return this.tenant.run(async (scope) => {
       const { organizationId } = request;
       this.assertTenant(scope, organizationId);
+      if (await this.isDeleted(organizationId)) return { status: 'unavailable' };
       const locked = await lockSubscription(scope, organizationId, this.legacy);
       const existing = await this.findRequest(scope, request);
       if (existing !== null) return this.answerExisting(scope, request, existing, locked);
@@ -198,6 +205,7 @@ export class DrizzleSubscriptionMutationUnitOfWork implements SubscriptionMutati
     assertNoActiveTransaction();
     return this.tenant.run(async (scope) => {
       this.assertTenant(scope, organizationId);
+      if (await this.isDeleted(organizationId)) return { status: 'unavailable' };
       const locked = await lockSubscription(scope, organizationId, this.legacy);
       if (!locked?.exists) return { status: 'unavailable' };
       if (locked.reservation?.reservation_id != null) return { status: 'change-in-progress' };
@@ -561,6 +569,11 @@ export class DrizzleSubscriptionMutationUnitOfWork implements SubscriptionMutati
        where organization_id = $1 and id = $2`,
       [organizationId, requestId, status, response.status, JSON.stringify(response)],
     );
+  }
+
+  /** Whether the organization is deleted, under its deletion lock in the current transaction. */
+  private async isDeleted(organizationId: string): Promise<boolean> {
+    return (await this.tombstones?.isDeleted(organizationId)) === true;
   }
 
   /** Refuses an explicit tenant different from the transaction context. */

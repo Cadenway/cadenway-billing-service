@@ -1,6 +1,9 @@
 import { Module } from '@nestjs/common';
 
 import { PlansModule } from '../plans/plans.module.js';
+import { TombstonesModule } from '../tombstones/tombstones.module.js';
+import { CancelDeletedOrganizationSubscription } from './application/use-cases/commands/erasure/cancel-deleted-organization-subscription/cancel-deleted-organization-subscription.use-case.js';
+import { EraseOrganizationPayments } from './application/use-cases/commands/erasure/erase-organization-payments/erase-organization-payments.use-case.js';
 import { MigrateFreeEntitlement } from './application/use-cases/commands/subscriptions/migrate-free-entitlement/migrate-free-entitlement.use-case.js';
 import { ScheduleBillingPlanChange } from './application/use-cases/commands/subscriptions/schedule-billing-plan-change/schedule-billing-plan-change.use-case.js';
 import { GetBillingEntitlement } from './application/use-cases/queries/subscriptions/get-billing-entitlement/get-billing-entitlement.use-case.js';
@@ -16,6 +19,10 @@ import { stripeWebhookInboxWorkerProvider } from './composition/providers/adapte
 import { subscriptionMutationRecoveryWorkerProvider } from './composition/providers/adapters/workers/subscription-mutation-recovery-worker.provider.js';
 import { reconcileStripeCheckoutProvider } from './composition/providers/use-cases/checkout/reconcile-stripe-checkout.provider.js';
 import { startBillingCheckoutProvider } from './composition/providers/use-cases/checkout/start-billing-checkout.provider.js';
+import {
+  cancelDeletedOrganizationSubscriptionProvider,
+  eraseOrganizationPaymentsProvider,
+} from './composition/providers/use-cases/erasure/organization-payments-erasure.provider.js';
 import { listBillingInvoicesProvider } from './composition/providers/use-cases/invoices/list-billing-invoices.provider.js';
 import { admitStripeWebhookProvider } from './composition/providers/use-cases/subscriptions/admit-stripe-webhook.provider.js';
 import { getBillingEntitlementProvider } from './composition/providers/use-cases/subscriptions/get-billing-entitlement.provider.js';
@@ -43,7 +50,7 @@ import { StripeWebhookController } from './presentation/http/webhooks/stripe/str
 
 /** Owns the Stripe payment capability and the subscription record. See `MODULE.md`. */
 @Module({
-  imports: [PlansModule],
+  imports: [PlansModule, TombstonesModule],
   controllers: [
     StripeWebhookController,
     BillingCheckoutController,
@@ -75,6 +82,8 @@ import { StripeWebhookController } from './presentation/http/webhooks/stripe/str
     reconcileSeatCoverageProvider,
     migrateFreeEntitlementProvider,
     openBillingPortalProvider,
+    cancelDeletedOrganizationSubscriptionProvider,
+    eraseOrganizationPaymentsProvider,
   ],
   exports: [
     GetBillingEntitlement,
@@ -82,6 +91,8 @@ import { StripeWebhookController } from './presentation/http/webhooks/stripe/str
     ScheduleBillingPlanChange,
     GetSubscriptionSummary,
     MigrateFreeEntitlement,
+    CancelDeletedOrganizationSubscription,
+    EraseOrganizationPayments,
   ],
 })
 export class PaymentsModule {}

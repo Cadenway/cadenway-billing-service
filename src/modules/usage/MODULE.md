@@ -10,10 +10,11 @@ executions.
 
 ## Public entry points
 
-| Entry point                       | Consumers |
-| --------------------------------- | --------- |
-| `usage.module`                    | `sales`   |
-| `public/usage/get-measured-usage` | `sales`   |
+| Entry point                               | Consumers          |
+| ----------------------------------------- | ------------------ |
+| `usage.module`                            | `sales`, `erasure` |
+| `public/usage/get-measured-usage`         | `sales`            |
+| `public/erasure/erase-organization-usage` | `erasure`          |
 
 ## Owned tables
 
@@ -121,6 +122,12 @@ delivers it, is never counted, and there is no recovery mechanism.
 
 ## Invariants
 
+- Deletion of an organization: once its tombstone exists, every source event of the organization
+  (creation, memberships, files, API usage, automation runs) is acknowledged without any change,
+  in the receipt transaction under the tombstone lock, and the rebuild never enrolls it again.
+  `EraseOrganizationUsage` deletes its observations, threshold intents, monthly counters and
+  crossings, generations and finally its enrollment, 500 rows per table and transaction under the
+  organization's usage lock.
 - An active owner, administrator or member contributes one billed seat. An active guest contributes
   one guest. Pending invitations and removed memberships contribute zero.
 - A ready attachment contributes its verified size in bytes. Pending and deleted attachments

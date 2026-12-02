@@ -3,6 +3,9 @@ import { Module } from '@nestjs/common';
 import { GetMeasuredUsage } from './application/use-cases/queries/usage/get-measured-usage/get-measured-usage.use-case.js';
 import { PaymentsModule } from '../payments/payments.module.js';
 import { PlansModule } from '../plans/plans.module.js';
+import { TombstonesModule } from '../tombstones/tombstones.module.js';
+import { EraseOrganizationUsage } from './application/use-cases/commands/erasure/erase-organization-usage/erase-organization-usage.use-case.js';
+import { eraseOrganizationUsageProvider } from './composition/providers/use-cases/erasure/erase-organization-usage.provider.js';
 import { monthlyUsageEventsProvider } from './composition/providers/adapters/messaging/monthly-usage-events.provider.js';
 import { usageObservationProviders } from './composition/providers/adapters/messaging/usage-observation.provider.js';
 import { freeLimitsMigrationWorkerProvider } from './composition/providers/adapters/workers/free-limits-migration-worker.provider.js';
@@ -24,7 +27,7 @@ import { BillingSubscriptionController } from './presentation/http/controllers/s
 
 /** Owns the measurement and assessment of Billing quota usage. See `MODULE.md`. */
 @Module({
-  imports: [PaymentsModule, PlansModule],
+  imports: [PaymentsModule, PlansModule, TombstonesModule],
   controllers: [
     BillingSubscriptionController,
     BillingSubscriptionDetailsController,
@@ -44,7 +47,8 @@ import { BillingSubscriptionController } from './presentation/http/controllers/s
     getBillingQuotaStatusProvider,
     monthlyUsageEventsProvider,
     monthlyThresholdWorkerProvider,
+    eraseOrganizationUsageProvider,
   ],
-  exports: [GetMeasuredUsage],
+  exports: [GetMeasuredUsage, EraseOrganizationUsage],
 })
 export class UsageModule {}

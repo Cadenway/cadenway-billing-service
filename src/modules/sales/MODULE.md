@@ -7,7 +7,10 @@ to notification-service through a restricted event. It does not send e-mail nor 
 
 ## Public entry points
 
-None. Only the root module imports this one.
+| Entry point                                        | Consumers |
+| -------------------------------------------------- | --------- |
+| `sales.module`                                     | `erasure` |
+| `public/erasure/erase-organization-sales-requests` | `erasure` |
 
 ## Owned tables
 
@@ -49,6 +52,8 @@ None.
 
 ## Invariants
 
+- `EraseOrganizationSalesRequests` deletes the whole requests and idempotency records of an
+  organization deleted for good, 500 rows per table and transaction.
 - At most one request per organization publishes an event in any 7 days; the 7-day rule is
   checked again under the organization's lock in the recording transaction.
 - The message and both addresses stay until the relay has published the event, then 30 days

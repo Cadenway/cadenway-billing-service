@@ -6,14 +6,16 @@ Authenticates Stripe payment deliveries. Stripe owns hosted checkout and card da
 
 ## Public entry points
 
-| Entry point                                         | Consumers        |
-| --------------------------------------------------- | ---------------- |
-| `payments.module`                                   | `usage`, `sales` |
-| `public/subscriptions/get-billing-entitlement`      | `usage`          |
-| `public/subscriptions/read-subscription-details`    | `usage`          |
-| `public/subscriptions/schedule-billing-plan-change` | `usage`          |
-| `public/subscriptions/get-subscription-summary`     | `sales`          |
-| `public/subscriptions/migrate-free-entitlement`     | `usage`          |
+| Entry point                                               | Consumers                   |
+| --------------------------------------------------------- | --------------------------- |
+| `payments.module`                                         | `usage`, `sales`, `erasure` |
+| `public/subscriptions/get-billing-entitlement`            | `usage`                     |
+| `public/subscriptions/read-subscription-details`          | `usage`                     |
+| `public/subscriptions/schedule-billing-plan-change`       | `usage`                     |
+| `public/subscriptions/get-subscription-summary`           | `sales`                     |
+| `public/subscriptions/migrate-free-entitlement`           | `usage`                     |
+| `public/erasure/cancel-deleted-organization-subscription` | `erasure`                   |
+| `public/erasure/erase-organization-payments`              | `erasure`                   |
 
 ## Owned tables
 
@@ -132,9 +134,27 @@ previous binary ignores both tables.
 
 ## Events consumed
 
-None.
+None. The Tombstones module consumes `organization.deleted.v1`; Payments checks its tombstones.
 
 ## Invariants
+
+- Deletion of an organization: `CancelDeletedOrganizationSubscription` cancels the bound Stripe
+  subscription at once (`prorate: false`, `invoice_now: false`: no proration credit, no refund,
+  no final invoice), keeps the customer and its invoices at Stripe, and completes only once a
+  Stripe read shows it `canceled` (or `incomplete_expired`). It waits while a reservation is
+  unresolved, and the tombstone, checked in the reservation transaction, refuses every new owner or
+  system reservation, so it is serialized with the subscription mutations. Its provider key is
+  `billing_deletion_<erasure key>:cancel-now`, the erasure key being the id of
+  `organization.deleted.v1` (or an id generated for a recovered deletion): a retry inside Stripe's
+  window replays it, a later one is refused for the ended subscription and the read decides.
+  `EraseOrganizationPayments` then deletes, 500 rows per table and transaction under the
+  entitlement lock, the Checkout receipts and reservations, the webhook inbox, the reconciliation
+  receipts, the idempotency records, then the binding, the record and the snapshot.
+- A deleted organization reads no entitlement (`GetBillingEntitlement` rejects, so the
+  entitlement, usage and quota status routes answer `503 billing.unavailable`), migrates no Free
+  limits and reserves no mutation. A Stripe delivery for it, through its binding, its Checkout
+  reservation, the inbox or, once the binding is erased, the customer kept on its tombstone, is
+  acknowledged (204 or settled) and ignored.
 
 - The original UTF-8 request bytes are bounded by the service JSON body limit.
 - The signature header contains one recent timestamp and a valid Stripe `v1` signature for an

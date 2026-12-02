@@ -7,6 +7,7 @@ import type { FactoryProvider } from '@nestjs/common';
 import type { AppConfig } from '../../../../../../config/app-config.js';
 import { GetBillingEntitlement } from '../../../../../payments/public/subscriptions/get-billing-entitlement.js';
 import { GetMonthlyAllowances } from '../../../../../plans/public/catalog/get-monthly-allowances.js';
+import { CheckOrganizationDeleted } from '../../../../../tombstones/public/tombstones/check-organization-deleted.js';
 import { RecordMonthlyUsage } from '../../../../application/use-cases/commands/monthly/record-monthly-usage/record-monthly-usage.use-case.js';
 import { StartMonthlyMetering } from '../../../../application/use-cases/commands/monthly/start-monthly-metering/start-monthly-metering.use-case.js';
 import { DrizzleMeteringStartRepository } from '../../../../infrastructure/persistence/drizzle/repositories/monthly/drizzle-metering-start.repository.js';
@@ -25,6 +26,7 @@ export const monthlyUsageEventsProvider: FactoryProvider<MonthlyUsageEventsHandl
     SystemTransactionRunner,
     GetBillingEntitlement,
     GetMonthlyAllowances,
+    CheckOrganizationDeleted,
     CONFIG,
   ],
   useFactory: (
@@ -33,6 +35,7 @@ export const monthlyUsageEventsProvider: FactoryProvider<MonthlyUsageEventsHandl
     system: SystemTransactionRunner<DatabaseSchema>,
     entitlement: GetBillingEntitlement,
     allowances: GetMonthlyAllowances,
+    deleted: CheckOrganizationDeleted,
     config: AppConfig,
   ): MonthlyUsageEventsHandler =>
     new MonthlyUsageEventsHandler(
@@ -47,6 +50,7 @@ export const monthlyUsageEventsProvider: FactoryProvider<MonthlyUsageEventsHandl
               },
             }
           : null,
+        { isDeleted: (organizationId) => deleted.execute({ organizationId }) },
       ),
       new StartMonthlyMetering(new DrizzleMeteringStartRepository(system)),
       {

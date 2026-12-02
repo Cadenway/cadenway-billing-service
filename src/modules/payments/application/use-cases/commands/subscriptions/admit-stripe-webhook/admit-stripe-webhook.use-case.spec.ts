@@ -214,3 +214,56 @@ describe('AdmitStripeWebhook', () => {
     expect(enqueue).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('AdmitStripeWebhook for a deleted organization', () => {
+  it('acknowledges and ignores a delivery whose binding belongs to a deleted organization', async () => {
+    const { authenticate, hasSettlement, resolve, settle } = setup();
+    const isDeleted = vi.fn((organizationId: string) =>
+      Promise.resolve(organizationId === 'atelier-nord'),
+    );
+    const useCase = new AdmitStripeWebhook(
+      authenticate,
+      { hasSettlement, resolve },
+      settle,
+      null,
+      null,
+      { isDeleted, isStripeCustomerDeleted: () => Promise.resolve(false) },
+    );
+
+    await expect(useCase.execute(input)).resolves.toBe('accepted');
+    expect(isDeleted).toHaveBeenCalledExactlyOnceWith('atelier-nord');
+    expect(settle).not.toHaveBeenCalled();
+  });
+
+  it('acknowledges a delivery for the customer of a deleted organization after its erasure', async () => {
+    const { authenticate, hasSettlement, resolve, settle } = setup();
+    resolve.mockResolvedValue(null);
+    const isStripeCustomerDeleted = vi.fn((customerId: string) =>
+      Promise.resolve(customerId === 'cus_test'),
+    );
+    const tombstones = { isDeleted: () => Promise.resolve(false), isStripeCustomerDeleted };
+
+    await expect(
+      new AdmitStripeWebhook(
+        authenticate,
+        { hasSettlement, resolve },
+        settle,
+        null,
+        null,
+        tombstones,
+      ).execute(input),
+    ).resolves.toBe('accepted');
+    isStripeCustomerDeleted.mockResolvedValue(false);
+    await expect(
+      new AdmitStripeWebhook(
+        authenticate,
+        { hasSettlement, resolve },
+        settle,
+        null,
+        null,
+        tombstones,
+      ).execute(input),
+    ).resolves.toBe('unavailable');
+    expect(settle).not.toHaveBeenCalled();
+  });
+});

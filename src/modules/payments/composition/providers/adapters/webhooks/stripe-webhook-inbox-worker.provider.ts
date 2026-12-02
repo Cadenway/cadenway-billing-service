@@ -7,6 +7,7 @@ import {
 import type { FactoryProvider } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 
+import { CheckOrganizationDeleted } from '../../../../../tombstones/public/tombstones/check-organization-deleted.js';
 import { ReconcileStripeCheckout } from '../../../../application/use-cases/commands/checkout/reconcile-stripe-checkout/reconcile-stripe-checkout.use-case.js';
 import { ReconcileStripeSubscription } from '../../../../application/use-cases/commands/subscriptions/reconcile-stripe-subscription/reconcile-stripe-subscription.use-case.js';
 import { ReconcileStripeWebhookDelivery } from '../../../../application/use-cases/commands/subscriptions/reconcile-stripe-webhook-delivery/reconcile-stripe-webhook-delivery.use-case.js';
@@ -27,6 +28,7 @@ export const stripeWebhookInboxWorkerProvider: FactoryProvider<StripeWebhookInbo
     ReconcileStripeCheckout,
     HttpAdapterHost,
     PinoLogger,
+    CheckOrganizationDeleted,
   ],
   useFactory: (
     system: SystemTransactionRunner<DatabaseSchema>,
@@ -35,6 +37,7 @@ export const stripeWebhookInboxWorkerProvider: FactoryProvider<StripeWebhookInbo
     checkout: ReconcileStripeCheckout | null,
     host: HttpAdapterHost,
     logger: PinoLogger,
+    deleted: CheckOrganizationDeleted,
   ): StripeWebhookInboxWorker | null => {
     if (subscription === null || checkout === null) return null;
     const reader = new DrizzleStripeWebhookInboxClaim(system);
@@ -47,6 +50,10 @@ export const stripeWebhookInboxWorkerProvider: FactoryProvider<StripeWebhookInbo
       (delivery) =>
         runStripeBillingScope(delivery.organizationId, () => subscription.execute(delivery)),
       (delivery) => checkout.execute(delivery),
+      {
+        isDeleted: (organizationId) =>
+          runStripeBillingScope(organizationId, () => deleted.execute({ organizationId })),
+      },
     );
     return new StripeWebhookInboxWorker(
       {

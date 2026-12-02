@@ -159,3 +159,22 @@ describe('RecordUsageObservation', () => {
     await expect(command.execute(memberInput)).rejects.toThrow('intent failed');
   });
 });
+
+describe('RecordUsageObservation of a deleted organization', () => {
+  it('acknowledges the event without locking or changing the projection', async () => {
+    const transaction: UsageObservationTransaction = {
+      lockOrganization: vi.fn(),
+      loadObservation: vi.fn(),
+      saveObservation: vi.fn(),
+      recordThresholdIntent: vi.fn(),
+    };
+    const command = new RecordUsageObservation(
+      { run: (_organizationId, work) => work(transaction) },
+      { isDeleted: (organizationId) => Promise.resolve(organizationId === 'org-1') },
+    );
+
+    await expect(command.execute(memberInput)).resolves.toBe('unchanged');
+    expect(transaction.lockOrganization).not.toHaveBeenCalled();
+    expect(transaction.saveObservation).not.toHaveBeenCalled();
+  });
+});

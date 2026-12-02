@@ -1,4 +1,5 @@
 import type { StripeWebhookAuthenticator } from '../../../../models/subscriptions/stripe-webhook-authenticator.model.js';
+import type { DeletedOrganizationReader } from '../../../../ports/outbound/billing/tombstones/deleted-organization-reader.port.js';
 import type { StripeCheckoutAttemptReader } from '../../../../ports/outbound/persistence/checkout/stripe-checkout-attempt-reader.port.js';
 import type { StripeWebhookBindingReader } from '../../../../ports/outbound/persistence/subscriptions/stripe-webhook-binding-reader.port.js';
 import type { StripeWebhookInbox } from '../../../../ports/outbound/persistence/webhooks/stripe-webhook-inbox.port.js';
@@ -7,7 +8,11 @@ import type { ReconcileStripeCheckout } from '../../checkout/reconcile-stripe-ch
 import type { AdmitStripeWebhookInput } from './admit-stripe-webhook.input.js';
 import type { AdmitStripeWebhookOutput } from './admit-stripe-webhook.output.js';
 
-/** Admits signed deliveries through Billing's current Stripe records. */
+/**
+ * Admits signed deliveries through Billing's current Stripe records. A delivery for an
+ * organization deleted for good, before or after the erasure of its binding, is acknowledged and
+ * ignored (openapi/internal/billing-service.yaml, "Deletion of an organization").
+ */
 export class AdmitStripeWebhook {
   // #region Constructor
   /** Binds authorization, settlement and optional durable admission. */
@@ -20,6 +25,7 @@ export class AdmitStripeWebhook {
       readonly checkoutAttempts: StripeCheckoutAttemptReader;
       readonly enqueue: StripeWebhookInbox['enqueue'];
     } | null = null,
+    private readonly tombstones: DeletedOrganizationReader | null = null,
   ) {}
   // #endregion
 
@@ -33,6 +39,7 @@ export class AdmitStripeWebhook {
         if (await this.durable.checkoutAttempts.hasSettlement(delivery.eventId)) return 'accepted';
         const attempt = await this.durable.checkoutAttempts.resolve(delivery.providerKey);
         if (attempt === null) return 'unavailable';
+        if (await this.isDeleted(attempt.organizationId)) return 'accepted';
         const recorded = await this.durable.enqueue({
           kind: 'checkout',
           organizationId: attempt.organizationId,
@@ -58,7 +65,12 @@ export class AdmitStripeWebhook {
       customerId,
       subscriptionId,
     });
-    if (binding === null) return 'unavailable';
+    if (binding === null) {
+      return (await this.tombstones?.isStripeCustomerDeleted(customerId)) === true
+        ? 'accepted'
+        : 'unavailable';
+    }
+    if (await this.isDeleted(binding.organizationId)) return 'accepted';
     if (this.durable !== null) {
       const recorded = await this.durable.enqueue({
         ...delivery,
@@ -73,6 +85,11 @@ export class AdmitStripeWebhook {
       acceptedBinding: binding,
     });
     return result.status === 'retry' ? 'unavailable' : 'accepted';
+  }
+
+  /** Whether the resolved organization is deleted for good. */
+  private async isDeleted(organizationId: string): Promise<boolean> {
+    return (await this.tombstones?.isDeleted(organizationId)) === true;
   }
   // #endregion
 }
