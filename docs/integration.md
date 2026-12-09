@@ -20,7 +20,7 @@ What the organization pays for and consumes.
 
 **External systems**: Payment provider (hosted payment page).
 
-**Mockup screens**: Organisation › Facturation, Quotas et usage; the "Stockage presque plein" banner.
+**Mockup screens**: Organization › Billing, Quotas and usage; the "Storage nearly full" banner.
 
 ## Rules this service guards
 

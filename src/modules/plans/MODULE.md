@@ -61,7 +61,7 @@ None. Price reads happen outside any database transaction with a five-second Str
 
 - The catalog limits and features are the `AtelierNordCatalog` example of
   `components/billing-plans.yaml` (contracts 0.52.0), which keeps the value more favorable to the
-  organization where Organisation › Facturation and the Tarifs section differ.
+  organization where Organization › Billing and the Pricing section differ.
 - One reader per process caches each price for five minutes, the browser lifetime of the catalog,
   and serves a value read within the last hour when Stripe cannot answer.
 - Storage limits use decimal bytes, with one gigabyte equal to 1,000,000,000 bytes.

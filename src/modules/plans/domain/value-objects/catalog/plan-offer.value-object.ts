@@ -1,5 +1,5 @@
 /**
- * A plan as Organisation › Facturation and the Tarifs section of the public site list it.
+ * A plan as Organization › Billing and the Pricing section of the public site list it.
  * `null` limits publish no number: Team seats are bought on demand and Enterprise allowances are
  * set by contract (`components/billing-plans.yaml`, `BillingPlanLimits`).
  */

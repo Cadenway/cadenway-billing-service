@@ -22,7 +22,7 @@ import {
 
 const noQuery = z.object({}).strict();
 
-/** Serves Organisation › Facturation: the subscription details and the return to Free. */
+/** Serves Organization › Billing: the subscription details and the return to Free. */
 @Controller('internal/v1/billing/subscription')
 @InternalAccess({ issuers: ['api-gateway'], actors: ['user'], organization: 'required' })
 export class BillingSubscriptionDetailsController {
