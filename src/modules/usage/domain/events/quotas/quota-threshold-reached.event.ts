@@ -2,7 +2,7 @@ import type { QuotaMetric } from '../../value-objects/quotas/quota-metric.value-
 
 /**
  * Measured usage crossed the 80 percent notification threshold for a quota.
- * Organisation › Quotas et usage uses this threshold for email and notifications.
+ * Organization › Quotas and usage uses this threshold for email and notifications.
  */
 export interface QuotaThresholdReached {
   // #region Properties

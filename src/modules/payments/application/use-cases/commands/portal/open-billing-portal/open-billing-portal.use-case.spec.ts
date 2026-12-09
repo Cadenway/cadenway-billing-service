@@ -19,7 +19,7 @@ describe('OpenBillingPortal', () => {
     }),
   };
 
-  it('opens the payment method flow and returns to the localized Facturation page', async () => {
+  it('opens the payment method flow and returns to the localized Billing page', async () => {
     const stripe = portal();
     await expect(
       new OpenBillingPortal(bound, stripe, web).execute({
@@ -35,7 +35,7 @@ describe('OpenBillingPortal', () => {
     });
   });
 
-  it('returns to the configured Facturation page without a return path', async () => {
+  it('returns to the configured Billing page without a return path', async () => {
     const stripe = portal();
     await new OpenBillingPortal(bound, stripe, web).execute({ organizationId, flow: 'overview' });
     expect(stripe.open).toHaveBeenCalledWith(

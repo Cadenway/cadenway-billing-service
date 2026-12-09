@@ -25,7 +25,7 @@ const owner = '019a5f3c-8d2e-7c4a-9b1f-3e5d7a9c1b30';
 const record = {
   plan: 'enterprise',
   teamSize: null,
-  message: 'Nous passons à 200 personnes.',
+  message: 'We are growing to 200 people.',
   contactEmail: null,
   requesterEmail: 'camille.martin@ateliernord.fr',
   currentPlan: 'team',

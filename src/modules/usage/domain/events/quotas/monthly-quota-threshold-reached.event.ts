@@ -2,8 +2,8 @@ import type { MonthlyMetric } from '../../value-objects/monthly/monthly-metric.v
 
 /**
  * A monthly counter crossed 80 percent of a `limited` allowance in one UTC calendar month
- * (`quota.threshold-reached.v2` of `asyncapi/billing-service.yaml`). Organisation › Quotas et
- * usage uses the same threshold as for seats and storage.
+ * (`quota.threshold-reached.v2` of `asyncapi/billing-service.yaml`). Organization › Quotas
+ * and usage uses the same threshold as for seats and storage.
  */
 export interface MonthlyQuotaThresholdReached {
   // #region Properties

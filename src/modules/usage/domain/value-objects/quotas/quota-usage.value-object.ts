@@ -7,7 +7,7 @@ const warningThresholdPercent = 80;
 
 /**
  * An observed quota counter can exceed the included capacity. P5 decision G and the limits in
- * Organisation › Quotas et usage apply when admitting increases. Existing usage can be reconciled
+ * Organization › Quotas and usage apply when admitting increases. Existing usage can be reconciled
  * or reduced while above the limit.
  */
 export class QuotaUsage {

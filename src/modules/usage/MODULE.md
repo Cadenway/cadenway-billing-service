@@ -206,7 +206,7 @@ on again.
 
 ## Decisions
 
-- The notification threshold follows Organisation › Quotas et usage in the application mockup.
+- The notification threshold follows Organization › Quotas and usage in the application mockup.
 - Storage uses the verified size when an attachment becomes ready, so reservations do not increment
   measured storage usage.
 - `measuredSince` is per deployment, not per organization: an organization created later was counted

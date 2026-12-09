@@ -3,7 +3,7 @@ import type { PlanOffer } from './plan-offer.value-object.js';
 /**
  * The plans from the smallest to the largest, with the published limits and features of the
  * `AtelierNordCatalog` example of `components/billing-plans.yaml` (contracts 0.52.0): Free
- * includes ten seats and 5 GB ("Jusqu'à 10 membres", "5 Go de stockage"), Team 100 GB and
+ * includes ten seats and 5 GB ("Up to 10 members", "5 GB of storage"), Team 100 GB and
  * Enterprise 1 TB. Billing enforces only seats and storage, through the committed entitlement.
  */
 export const PLAN_CATALOG: readonly PlanOffer[] = Object.freeze([

@@ -21,7 +21,7 @@ The commands below are the documented workflow. Inspect the repository's actual 
 - The `MODULE.md` of the module you touch, and `src/app.module.ts` for the module list.
 - `@cadenway/contracts` (installed) and `../cadenway-api-contracts`: `openapi/internal/billing-service.yaml` and `asyncapi/billing-service.yaml`.
 - The [repositories document](https://claude.ai/artifact/BPinmYxoF3mbK8w9BMB43N), section "cadenway-billing-service", and the data model of the [integration guide](https://claude.ai/artifact/CpJHVCiFfF9j3KbHQ2S1Et).
-- The mockup screens this service serves: Organisation › Facturation, Quotas et usage; the "Stockage presque plein" banner.
+- The mockup screens this service serves: Organization › Billing, Quotas and usage; the "Storage nearly full" banner.
 - `package.json` for versions and scripts once the repository is bootstrapped. Do not restate
   versions elsewhere: a copy goes stale.
 

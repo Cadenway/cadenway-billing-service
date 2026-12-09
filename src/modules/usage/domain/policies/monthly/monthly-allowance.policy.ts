@@ -23,7 +23,7 @@ export function monthlyAllowanceExceeded(used: number, limit: number): boolean {
 /**
  * Returns the threshold fact when one increment moves the counter of a month from below 80
  * percent of a `limited` allowance to at least 80 percent (`quota.threshold-reached.v2` of
- * `asyncapi/billing-service.yaml`; the threshold of Organisation › Quotas et usage). A counter only
+ * `asyncapi/billing-service.yaml`; the threshold of Organization › Quotas and usage). A counter only
  * grows within a month, so a month crosses once for a given allowance; a plan change that raises
  * the allowance above the counter lets it cross again.
  *

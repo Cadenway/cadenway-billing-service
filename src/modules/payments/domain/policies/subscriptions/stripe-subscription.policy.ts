@@ -14,7 +14,7 @@ export function effectiveTeamSeatLimit(paidQuantity: number, freeSeatLimit: numb
  * [Stripe lifecycle](https://docs.stripe.com/api/subscriptions/object#subscription_object-status)
  * keeps a subscription active or trialing until a scheduled cancellation takes effect. Billing
  * reads the current Stripe subscription for each reconciliation because webhook order is arbitrary.
- * Organisation › Facturation sets Team storage at 100 GB. A provider-confirmed cancellation
+ * Organization › Billing sets Team storage at 100 GB. A provider-confirmed cancellation
  * returns a previously paid subscription to the Free limits once both quota owners support that
  * transition. The quota owners keep existing resources and check new admissions against the limit.
  */

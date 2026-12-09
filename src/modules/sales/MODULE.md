@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Records the Enterprise sales requests owners send from Organisation › Facturation and hands them
+Records the Enterprise sales requests owners send from Organization › Billing and hands them
 to notification-service through a restricted event. It does not send e-mail nor keep a CRM.
 
 ## Public entry points

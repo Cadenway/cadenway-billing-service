@@ -1,6 +1,6 @@
 /**
  * Measures one membership as an occupied seat or a guest.
- * Organisation › Quotas et usage counts active guests separately. P5 uses current Organization
+ * Organization › Quotas and usage counts active guests separately. P5 uses current Organization
  * memberships, so pending invitations and removed memberships contribute nothing.
  */
 export function membershipUsage(
